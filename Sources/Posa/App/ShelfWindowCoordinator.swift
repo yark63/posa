@@ -146,6 +146,9 @@ final class ShelfWindowCoordinator {
     private func handleNotchDrop(_ items: [ShelfItem]) {
         if let existing = store.notchShelf() {
             store.addItems(items, to: existing.id)
+        } else if notchPanels.isEmpty {
+            // A promised file arrived after the notch was turned off
+            openShelf(with: items, near: preferredAnchor(), mayFocus: false)
         } else {
             store.createShelf(items: items, presentation: .notch)
         }
@@ -263,7 +266,10 @@ final class ShelfWindowCoordinator {
     }
 
     func performUndo() {
-        guard let result = store.undo() else { return }
+        guard let result = store.undo(isAvailable: Self.isStillThere) else {
+            if store.canUndo { showNothingToReopen() }
+            return
+        }
         switch result {
         case .reopenedShelf(let shelf):
             ensureFloatingPanel(for: shelf, request: PresentationRequest(anchor: NSEvent.mouseLocation))
@@ -273,14 +279,19 @@ final class ShelfWindowCoordinator {
     }
 
     func reopenRecentShelf(_ id: UUID) {
-        let reopened = store.reopenRecentShelf(id) { item in
-            guard let url = item.fileURL else { return true }
-            return FileManager.default.fileExists(atPath: url.path)
-        }
-        if let reopened {
+        if let reopened = store.reopenRecentShelf(id, isAvailable: Self.isStillThere) {
             floatingPanels[reopened.id]?.recenter(near: NSEvent.mouseLocation, animated: false)
-            return
+        } else {
+            showNothingToReopen()
         }
+    }
+
+    private static func isStillThere(_ item: ShelfItem) -> Bool {
+        guard let url = item.fileURL else { return true }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    private func showNothingToReopen() {
         let alert = NSAlert()
         alert.messageText = "Impossible de rouvrir cette étagère"
         alert.informativeText = "Ses fichiers ont été déplacés ou supprimés, ou leur disque n'est pas branché."
@@ -316,13 +327,15 @@ final class ShelfWindowCoordinator {
 
                 if edgePanels[shelf.id] == nil, let screen = referenceScreen {
                     let tab = EdgeDockPanel(
-                        shelfID: shelf.id, edge: edge, screen: screen, midY: freeTabMidY(near: referenceMidY, edge: edge, screen: screen)
+                        shelfID: shelf.id, edge: edge, screen: screen, midY: freeTabMidY(
+                            near: referenceMidY, edge: edge, screen: screen, among: Array(edgePanels.values)
+                        )
                     )
                     tab.onUndock = { [weak self] in
                         self?.store.setDockEdge(nil, for: shelf.id)
                     }
                     tab.onDropItems = { [weak self] items in
-                        self?.store.addItems(items, to: shelf.id)
+                        self?.dropped(items, on: shelf.id)
                         self?.store.setDockEdge(nil, for: shelf.id)
                     }
                     edgePanels[shelf.id] = tab
@@ -362,6 +375,17 @@ final class ShelfWindowCoordinator {
         }
     }
 
+    /// Screens were unplugged, moved or resized: each tab goes back to its edge, on its own screen or else on the main one.
+    func replaceEdgeTabs() {
+        var placed: [EdgeDockPanel] = []
+        for tab in edgePanels.values.sorted(by: { $0.heightRatio > $1.heightRatio }) {
+            guard let screen = NSScreen.screens.first(where: { $0.displayID == tab.displayID }) ?? NSScreen.screens.first else { return }
+            let wanted = screen.visibleFrame.minY + tab.heightRatio * screen.visibleFrame.height
+            tab.move(to: screen, midY: freeTabMidY(near: wanted, edge: tab.edge, screen: screen, among: placed))
+            placed.append(tab)
+        }
+    }
+
     // MARK: - Private helpers
 
     private func offerInstantActions(on id: UUID) {
@@ -370,9 +394,9 @@ final class ShelfWindowCoordinator {
     }
 
     /// Two shelves docked at the same height get their tabs one above the other.
-    private func freeTabMidY(near midY: CGFloat, edge: DockEdge, screen: NSScreen) -> CGFloat {
+    private func freeTabMidY(near midY: CGFloat, edge: DockEdge, screen: NSScreen, among tabs: [EdgeDockPanel]) -> CGFloat {
         let step = Tokens.Layout.edgeTabHeight + 8
-        let taken = edgePanels.values.filter { $0.edge == edge && screen.frame.intersects($0.frame) }.map(\.frame.midY)
+        let taken = tabs.filter { $0.edge == edge && screen.frame.intersects($0.frame) }.map(\.frame.midY)
         for index in 0..<24 {
             let offset = CGFloat((index + 1) / 2) * step * (index.isMultiple(of: 2) ? 1 : -1)
             let candidate = midY + offset
@@ -428,13 +452,18 @@ final class ShelfWindowCoordinator {
     }
 
     private func runInstantAction(_ action: FileAction, on items: [ShelfItem], shelfID: UUID) {
-        // The files land in the shelf first, so nothing is lost if the action fails
-        store.addItems(items, to: shelfID)
-        actions.perform(action, on: items, shelfID: shelfID, replacesContent: true)
+        // The files land in a shelf first, so nothing is lost if the action fails
+        let target = store.shelf(id: shelfID)?.id ?? openShelf(with: items, near: preferredAnchor(), mayFocus: false).id
+        store.addItems(items, to: target)
+        actions.perform(action, on: items, shelfID: target, replacesContent: true)
     }
 
     private func dropped(_ items: [ShelfItem], on shelfID: UUID) {
-        let wasEmpty = store.shelf(id: shelfID)?.isEmpty ?? false
+        guard let wasEmpty = store.shelf(id: shelfID)?.isEmpty else {
+            // Closed while Photos or Mail was still writing the file: it gets a shelf of its own
+            openShelf(with: items, near: preferredAnchor(), mayFocus: false)
+            return
+        }
         store.addItems(items, to: shelfID)
         guard wasEmpty, preferences.docksAfterDrop else { return }
         Task { [weak self] in
@@ -541,6 +570,7 @@ final class ShelfWindowCoordinator {
             callbacks: callbacks,
             onDismiss: { [weak self] in self?.activePalette = nil }
         )
+        palette.openerRect = floatingPanels[shelfID]?.menuButtonFrame
         activePalette = palette
         palette.present()
     }

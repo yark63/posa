@@ -18,6 +18,9 @@ class GlassPopoverPanel: NSPanel {
 
     private let monitors = MonitorBox()
     private var onDismiss: (() -> Void)?
+    /// On screen, the button that opened this menu. A click there is left to the button, which closes the menu:
+    /// closing it here first would make the same click open it again.
+    var openerRect: NSRect?
     var hasActiveMonitors: Bool { monitors.global != nil || monitors.local != nil }
 
     init(contentRect: NSRect, level: NSWindow.Level, onDismiss: @escaping () -> Void) {
@@ -83,10 +86,15 @@ class GlassPopoverPanel: NSPanel {
         super.keyDown(with: event)
     }
 
+    func clickedOutside(at point: NSPoint) {
+        if let openerRect, NSMouseInRect(point, openerRect, false) { return }
+        dismiss()
+    }
+
     func installDismissMonitors() {
         monitors.removeAll()
         monitors.global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            MainActor.assumeIsolated { self?.dismiss() }
+            MainActor.assumeIsolated { self?.clickedOutside(at: NSEvent.mouseLocation) }
         }
         monitors.local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             guard let self else { return event }
@@ -95,7 +103,7 @@ class GlassPopoverPanel: NSPanel {
                 return nil
             }
             if (event.type == .leftMouseDown || event.type == .rightMouseDown), event.window !== self {
-                self.dismiss()
+                self.clickedOutside(at: NSEvent.mouseLocation)
             }
             return event
         }

@@ -20,6 +20,8 @@ public struct ShelfItem: Identifiable, Equatable, Sendable {
     public let kind: Kind
     public let displayName: String
     public let byteSize: Int64
+    /// A huge folder is not counted to the end: its real size is larger than `byteSize`.
+    public let sizeIsPartial: Bool
     public let addedAt: Date
 
     public init(
@@ -27,12 +29,14 @@ public struct ShelfItem: Identifiable, Equatable, Sendable {
         kind: Kind,
         displayName: String,
         byteSize: Int64,
+        sizeIsPartial: Bool = false,
         addedAt: Date = Date()
     ) {
         self.id = id
         self.kind = kind
         self.displayName = displayName
         self.byteSize = max(0, byteSize)
+        self.sizeIsPartial = sizeIsPartial
         self.addedAt = addedAt
     }
 
@@ -162,8 +166,9 @@ public struct ShelfItem: Identifiable, Equatable, Sendable {
         let isDirectory = (resourceValues?.isDirectory ?? false) && !(resourceValues?.isPackage ?? false)
         let name = resourceValues?.localizedName ?? standardized.lastPathComponent
         let size: Int64
+        var isPartial = false
         if isDirectory {
-            size = boundedDirectorySize(at: standardized, fileManager: fileManager, maxEntries: 1500)
+            (size, isPartial) = boundedDirectorySize(at: standardized, fileManager: fileManager, maxEntries: 1500)
         } else {
             size = Int64(resourceValues?.fileSize ?? resourceValues?.totalFileSize ?? 0)
         }
@@ -171,8 +176,14 @@ public struct ShelfItem: Identifiable, Equatable, Sendable {
         return ShelfItem(
             kind: .file(url: standardized, isDirectory: isDirectory, isManagedTemporary: isManagedTemporary),
             displayName: name,
-            byteSize: size
+            byteSize: size,
+            sizeIsPartial: isPartial
         )
+    }
+
+    /// The only addresses kept on a shelf: anything else could launch another app when opened.
+    static func isWebLink(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased())
     }
 
     public static func fromWebURL(_ url: URL, title: String? = nil) -> ShelfItem {
@@ -209,13 +220,13 @@ public struct ShelfItem: Identifiable, Equatable, Sendable {
         at url: URL,
         fileManager: FileManager,
         maxEntries: Int
-    ) -> Int64 {
+    ) -> (bytes: Int64, isPartial: Bool) {
         guard let enumerator = fileManager.enumerator(
             at: url,
             includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
             options: [.skipsHiddenFiles]
         ) else {
-            return 0
+            return (0, false)
         }
 
         var total: Int64 = 0
@@ -223,7 +234,7 @@ public struct ShelfItem: Identifiable, Equatable, Sendable {
         for case let fileURL as URL in enumerator {
             count += 1
             if count > maxEntries {
-                break
+                return (total, true)
             }
             if let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                values.isRegularFile == true,
@@ -231,6 +242,6 @@ public struct ShelfItem: Identifiable, Equatable, Sendable {
                 total += Int64(fileSize)
             }
         }
-        return total
+        return (total, false)
     }
 }

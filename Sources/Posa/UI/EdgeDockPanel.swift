@@ -8,7 +8,9 @@ import Foundation
 public final class EdgeDockPanel: NSPanel {
     public let shelfID: UUID
     public let edge: DockEdge
-    private let restingFrame: NSRect
+    /// Screen of the tab, and its height on it from 0 to 1: found again when the screens change.
+    private(set) var displayID: CGDirectDisplayID
+    private(set) var heightRatio: CGFloat
 
     public var onUndock: (() -> Void)?
     public var onDropItems: (([ShelfItem]) -> Void)?
@@ -17,22 +19,9 @@ public final class EdgeDockPanel: NSPanel {
         self.shelfID = shelfID
         self.edge = edge
 
-        let visible = screen.visibleFrame
-        let clampedY = max(
-            visible.minY + 24,
-            min(midY - Tokens.Layout.edgeTabHeight / 2, visible.maxY - Tokens.Layout.edgeTabHeight - 24)
-        )
-        let originX: CGFloat = (edge == .right)
-            ? (screen.frame.maxX - Tokens.Layout.edgeTabWidth)
-            : screen.frame.minX
-
-        let frame = NSRect(
-            x: originX,
-            y: clampedY,
-            width: Tokens.Layout.edgeTabWidth,
-            height: Tokens.Layout.edgeTabHeight
-        )
-        self.restingFrame = frame
+        let frame = Self.frame(edge: edge, screen: screen.frame, visible: screen.visibleFrame, midY: midY)
+        displayID = screen.displayID
+        heightRatio = Self.ratio(of: frame.midY, in: screen.visibleFrame)
 
         super.init(
             contentRect: frame,
@@ -54,6 +43,23 @@ public final class EdgeDockPanel: NSPanel {
         tabView.onUndock = { [weak self] in self?.onUndock?() }
         tabView.onDropItems = { [weak self] items in self?.onDropItems?(items) }
         contentView = tabView
+    }
+
+    static func frame(edge: DockEdge, screen: NSRect, visible: NSRect, midY: CGFloat) -> NSRect {
+        let size = NSSize(width: Tokens.Layout.edgeTabWidth, height: Tokens.Layout.edgeTabHeight)
+        let y = max(visible.minY + 24, min(midY - size.height / 2, visible.maxY - size.height - 24))
+        return NSRect(origin: NSPoint(x: edge == .right ? screen.maxX - size.width : screen.minX, y: y), size: size)
+    }
+
+    private static func ratio(of midY: CGFloat, in visible: NSRect) -> CGFloat {
+        visible.height > 0 ? (midY - visible.minY) / visible.height : 0.5
+    }
+
+    /// Back against its edge once screens were unplugged, moved or resized.
+    func move(to screen: NSScreen, midY: CGFloat) {
+        setFrame(Self.frame(edge: edge, screen: screen.frame, visible: screen.visibleFrame, midY: midY), display: true)
+        displayID = screen.displayID
+        heightRatio = Self.ratio(of: frame.midY, in: screen.visibleFrame)
     }
 
     private var slideDriver: ViewSpringDriver?
@@ -81,6 +87,12 @@ public final class EdgeDockPanel: NSPanel {
         self.slideDriver = driver
         driver.snap("slide", to: 0.0)
         driver.animate("slide", to: 1.0)
+    }
+}
+
+extension NSScreen {
+    var displayID: CGDirectDisplayID {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
     }
 }
 
@@ -192,8 +204,8 @@ private final class EdgeDockTabView: NSVisualEffectView {
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        return PasteboardIngester.receive(from: sender.draggingPasteboard) { [weak self] items in
-            if items.isEmpty { NSSound.beep() } else { self?.onDropItems?(items) }
-        }
+        return PasteboardIngester.receive(
+            from: sender.draggingPasteboard, completion: PasteboardIngester.delivery(keeping: window) { [weak self] in self?.onDropItems?($0) }
+        )
     }
 }

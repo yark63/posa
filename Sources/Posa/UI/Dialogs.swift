@@ -31,7 +31,7 @@ enum Dialogs {
             alert.messageText = title
             alert.informativeText = detail
             alert.addButton(withTitle: button).hasDestructiveAction = true
-            alert.addButton(withTitle: "Annuler")
+            alert.addCancelButton()
             return alert.runModal() == .alertFirstButtonReturn
         }
     }
@@ -42,7 +42,7 @@ enum Dialogs {
             alert.messageText = title
             alert.informativeText = detail
             alert.addButton(withTitle: button)
-            alert.addButton(withTitle: "Annuler")
+            alert.addCancelButton()
             let field = NSTextField(string: value)
             field.placeholderString = placeholder
             field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
@@ -93,7 +93,7 @@ enum Dialogs {
             alert.messageText = "Règles de « \(folder.url.lastPathComponent) »"
             alert.informativeText = "Une étagère s'ouvre seulement pour les fichiers qui suivent ces règles. Laisse vide pour tout accepter."
             alert.addButton(withTitle: "Enregistrer")
-            alert.addButton(withTitle: "Annuler")
+            alert.addCancelButton()
             let form = WatchRulesForm(folder)
             alert.accessoryView = form
             return alert.runModal() == .alertFirstButtonReturn ? form.result : nil
@@ -106,7 +106,7 @@ enum Dialogs {
             alert.messageText = urls.count == 1 ? "Renommer le fichier" : "Renommer \(urls.count) fichiers"
             alert.informativeText = "Les vrais fichiers changent de nom. L'extension est conservée."
             alert.addButton(withTitle: "Renommer")
-            alert.addButton(withTitle: "Annuler")
+            alert.addCancelButton()
             let form = BatchRenameForm(urls: urls)
             alert.accessoryView = form
             return alert.runModal() == .alertFirstButtonReturn ? form.rename : nil
@@ -232,5 +232,12 @@ final class WatchRulesForm: NSView {
         edited.includesSubfolders = subfolders.state == .on
         edited.separateShelves = separate.state == .on
         return edited
+    }
+}
+
+extension NSAlert {
+    /// AppKit only gives Escape to a button named in the language of the Mac: « Annuler » had none on a Mac in English.
+    func addCancelButton() {
+        addButton(withTitle: "Annuler").keyEquivalent = "\u{1b}"
     }
 }

@@ -23,7 +23,7 @@ final class FrostedSquareCardView: PocketGlassView, NSDraggingSource {
     private let detailContainer = NSView()
     private let backToStackButton = SubtleTextButton(title: "Pile", symbolName: "chevron.left")
     private let detailCountLabel = NSTextField(labelWithString: "")
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let gridContainer = FlippedGridView()
     private var detailLayout = ShelfDetailLayout(count: 0)
     private var tiles: [ShelfDetailTileView] = []
@@ -36,8 +36,9 @@ final class FrostedSquareCardView: PocketGlassView, NSDraggingSource {
     var showsList = false {
         didSet {
             if showsList != oldValue { tilesDirty = true }
-            layoutButton.setSymbol(showsList ? "square.grid.2x2" : "list.bullet")
             layoutButton.toolTip = showsList ? "Afficher en grille" : "Afficher en liste"
+            // VoiceOver reads the tooltip of the moment the symbol is set
+            layoutButton.setSymbol(showsList ? "square.grid.2x2" : "list.bullet")
         }
     }
     var movesOnDragOut = false
@@ -232,6 +233,12 @@ final class FrostedSquareCardView: PocketGlassView, NSDraggingSource {
         integratedCloseButton.frame = NSRect(x: bounds.width - x - side / 2, y: bounds.height - y - side / 2, width: side, height: side)
     }
 
+    /// On screen, while the pocket is closed and holds something.
+    var menuButtonFrame: NSRect? {
+        guard let window, !lipActionButton.isHiddenOrHasHiddenAncestor else { return nil }
+        return window.convertToScreen(lipActionButton.convert(lipActionButton.bounds, to: nil))
+    }
+
     func finalizeDetailVisibility(isDetailExpanded: Bool) {
         guard !shelf.isEmpty else { return }
         stackContainer.isHidden = isDetailExpanded
@@ -308,7 +315,6 @@ final class FrostedSquareCardView: PocketGlassView, NSDraggingSource {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
-        scrollView.scrollerStyle = .overlay
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.documentView = gridContainer
@@ -550,34 +556,11 @@ final class FrostedSquareCardView: PocketGlassView, NSDraggingSource {
     private func beginDragging(_ items: [ShelfItem], with event: NSEvent) {
         guard !items.isEmpty else { return }
         draggedItems = items
-
-        let draggingItems: [NSDraggingItem] = items.enumerated().map { index, item in
-            let dragItem = NSDraggingItem(pasteboardWriter: item.makePasteboardWriter(inBatch: items.count > 1))
-            let offset = CGFloat(min(index, 4)) * 3.0
-            let iconSize = CGSize(width: 48, height: 48)
-            let localPoint = convert(event.locationInWindow, from: nil)
-            let frame = NSRect(
-                x: localPoint.x - 24 + offset,
-                y: localPoint.y - 24 - offset,
-                width: iconSize.width,
-                height: iconSize.height
-            )
-            let dragImage: NSImage
-            if let fileURL = item.fileURL {
-                dragImage = NSWorkspace.shared.icon(forFile: fileURL.path)
-            } else {
-                dragImage = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil) ?? NSImage()
-            }
-            dragImage.size = iconSize
-            dragItem.setDraggingFrame(frame, contents: dragImage)
-            return dragItem
-        }
-
-        beginDraggingSession(with: draggingItems, event: event, source: self)
+        ShelfDragOut.begin(items, from: self, with: event, iconSide: 48)
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        movesOnDragOut && context == .outsideApplication ? [.move, .copy, .generic] : .copy
+        ShelfDragOut.operations(moving: movesOnDragOut, in: context)
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
@@ -598,12 +581,17 @@ final class FrostedSquareCardView: PocketGlassView, NSDraggingSource {
     }
 
     func acceptDroppedPasteboard(_ pasteboard: NSPasteboard) -> Bool {
+        let deliver = delivery()
         return PasteboardIngester.receive(from: pasteboard) {
             message = "Réception…"
         } completion: { [weak self] items in
             self?.message = nil
-            if items.isEmpty { NSSound.beep() } else { self?.onDropItems?(items) }
+            deliver(items)
         }
+    }
+
+    func delivery() -> @MainActor ([ShelfItem]) -> Void {
+        PasteboardIngester.delivery(keeping: window) { [weak self] in self?.onDropItems?($0) }
     }
 
     private func isOwnDrag(_ sender: any NSDraggingInfo) -> Bool {

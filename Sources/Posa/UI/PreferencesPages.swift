@@ -100,7 +100,7 @@ extension PreferencesWindowController {
 
     private func triggerSections() -> [NSView] {
         let preferences = preferences
-        showShortcutHint(Self.restingHint)
+        showRestingShortcutHint()
 
         let sensitivity = choice("Sensibilité", "dial.medium", PreferencesStore.ShakeSensitivity.allCases, \.label, preferences.shakeSensitivity, isEnabled: preferences.shakeTriggerEnabled) {
             preferences.shakeSensitivity = $0
@@ -370,8 +370,9 @@ extension PreferencesWindowController {
             self?.saveShortcut(combo, for: action) ?? false
         }
         recorder.onRecordingChanged = { [weak self] recording in
-            self?.showShortcutHint(recording ? Self.recordingHint : Self.restingHint)
             self?.onRecordingShortcut(recording)
+            // After the shortcuts are active again: only then is a refusal known
+            if recording { self?.showShortcutHint(Self.recordingHint) } else { self?.showRestingShortcutHint() }
         }
         recorders.append(recorder)
         return SettingsLine(action.label, symbol: "keyboard", trailing: [recorder]) { [weak recorder] in
@@ -394,6 +395,14 @@ extension PreferencesWindowController {
         }
         preferences.setShortcut(combo, for: action)
         return true
+    }
+
+    private func showRestingShortcutHint() {
+        let taken = takenShortcuts()
+        guard let action = GlobalHotKeyManager.Action.allCases.first(where: taken.contains), let combo = preferences.shortcut(for: action) else {
+            return showShortcutHint(Self.restingHint)
+        }
+        showShortcutHint("\(combo.displayString) (\(action.label)) est déjà utilisé par une autre app. Choisis-en un autre.", isProblem: true)
     }
 
     private func showShortcutHint(_ text: String, isProblem: Bool = false) {

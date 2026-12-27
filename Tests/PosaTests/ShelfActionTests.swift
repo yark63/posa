@@ -58,7 +58,7 @@ struct ShelfActionTests {
         let item = try file("a.txt")
         let shelf = store.createShelf(items: [item])
         var results: [ShelfItem] = []
-        var replaced = false
+        var replaced: Set<URL>?
         actions.onResults = { items, id, replaces in
             #expect(id == shelf.id)
             results = items
@@ -66,7 +66,7 @@ struct ShelfActionTests {
         }
         actions.perform(.zip, on: [item], shelfID: shelf.id, replacesContent: true)
         try await wait { !results.isEmpty }
-        #expect(replaced)
+        #expect(replaced == [item.fileURL!])
         #expect(results.first?.managedTemporaryURL?.pathExtension == "zip")
         #expect(FileManager.default.fileExists(atPath: item.fileURL!.path))
         if let zip = results.first?.fileURL { try? FileManager.default.removeItem(at: zip.deletingLastPathComponent()) }

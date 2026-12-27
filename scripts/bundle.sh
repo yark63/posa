@@ -76,6 +76,10 @@ build_extension() {
   shift 2
   mkdir -p "$appex/Contents/MacOS" "$WORK_DIR/$name"
   cp "$folder/Info.plist" "$appex/Contents/Info.plist"
+  # Same version as the app
+  for key in CFBundleShortVersionString CFBundleVersion; do
+    plutil -replace "$key" -string "$(plutil -extract "$key" raw "$ROOT_DIR/Resources/Info.plist")" "$appex/Contents/Info.plist"
+  done
   (cd "$WORK_DIR/$name" && xcrun swiftc -O -wmo -swift-version 6 -sdk "$SDK" -target "$TARGET" -module-name "$name" \
     -application-extension -parse-as-library -Xlinker -e -Xlinker _NSExtensionMain "$@" \
     "$folder"/*.swift -o "$appex/Contents/MacOS/$name")

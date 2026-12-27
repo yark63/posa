@@ -4,7 +4,9 @@ import Foundation
 import Testing
 @testable import PosaCore
 
-@Suite("NotchScreenGeometry & PasteboardIngester")
+/// One at a time on the main thread, like the app: AppKit's pasteboards crash when read from several threads.
+@MainActor
+@Suite("NotchScreenGeometry & PasteboardIngester", .serialized)
 struct GeometryAndIngesterTests {
 
     @Test("Hardware notch screen centers trigger over camera housing and expands symmetrically")

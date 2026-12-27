@@ -20,6 +20,7 @@ public enum FileActionRunner {
             var outcome = ActionOutcome()
             let texts = collect(sources, into: &outcome) { try ImageProcessor.recognizeText(in: $0) }
             outcome.text = texts.filter { !$0.isEmpty }.joined(separator: "\n\n")
+            outcome.firstPictureOnly = severalPictures(Array(outcome.processed))
             return outcome
         case .zip, .resize, .convert, .compress, .stitch, .makePDF, .removeMetadata: break
         }
@@ -32,17 +33,25 @@ public enum FileActionRunner {
         var outcome = ActionOutcome()
         do {
             switch action {
-            case .zip: outcome.createdFiles = [try FilePlacement.zip(sources, in: folder)]
-            case .stitch(let direction): outcome.createdFiles = [try ImageProcessor.stitch(sources, direction: direction, in: folder)]
-            case .makePDF: outcome.createdFiles = [try ImageProcessor.makePDF(sources, in: folder)]
+            case .zip:
+                outcome.createdFiles = [try FilePlacement.zip(sources, in: folder)]
+                outcome.processed = Set(sources)
+            case .stitch, .makePDF:
+                if case .stitch(let direction) = action {
+                    outcome.createdFiles = [try ImageProcessor.stitch(sources, direction: direction, in: folder)]
+                } else {
+                    outcome.createdFiles = [try ImageProcessor.makePDF(sources, in: folder)]
+                }
+                outcome.processed = Set(sources)
+                outcome.firstPictureOnly = severalPictures(sources)
             case .resize(let side):
-                outcome.createdFiles = collect(sources, into: &outcome) { try ImageProcessor.resize($0, maxSide: side, in: folder) }
+                outcome.createdFiles = collectPictures(sources, into: &outcome) { try ImageProcessor.resize($0, maxSide: side, in: folder) }
             case .convert(let format):
-                outcome.createdFiles = collect(sources, into: &outcome) { try ImageProcessor.convert($0, to: format, in: folder) }
+                outcome.createdFiles = collectPictures(sources, into: &outcome) { try ImageProcessor.convert($0, to: format, in: folder) }
             case .compress(let level):
-                outcome.createdFiles = collect(sources, into: &outcome) { try ImageProcessor.compress($0, level: level, in: folder) }
+                outcome.createdFiles = collectPictures(sources, into: &outcome) { try ImageProcessor.compress($0, level: level, in: folder) }
             case .removeMetadata:
-                outcome.createdFiles = collect(sources, into: &outcome) { try ImageProcessor.removeMetadata($0, in: folder) }
+                outcome.createdFiles = collectPictures(sources, into: &outcome) { try ImageProcessor.removeMetadata($0, in: folder) }
             default: break
             }
         } catch {
@@ -53,13 +62,36 @@ public enum FileActionRunner {
         return outcome
     }
 
+    private static func severalPictures(_ urls: [URL]) -> [String] {
+        urls.filter { ImageProcessor.pictureCount(of: $0) > 1 }.map(\.lastPathComponent).sorted()
+    }
+
+    /// One picture in, one out; notes those that lost pictures on the way.
+    private static func collectPictures(
+        _ urls: [URL], into outcome: inout ActionOutcome, _ work: (URL) throws -> URL
+    ) -> [URL] {
+        var shortened: [String] = []
+        let results = collect(urls, into: &outcome) { url in
+            let result = try work(url)
+            if ImageProcessor.pictureCount(of: result) < ImageProcessor.pictureCount(of: url) { shortened.append(url.lastPathComponent) }
+            return result
+        }
+        outcome.firstPictureOnly = shortened
+        return results
+    }
+
     private static func collect<T>(
         _ urls: [URL], into outcome: inout ActionOutcome, _ work: (URL) throws -> T
     ) -> [T] {
         var results: [T] = []
         for url in urls {
             autoreleasepool {
-                do { results.append(try work(url)) } catch { outcome.failures.append(error.localizedDescription) }
+                do {
+                    results.append(try work(url))
+                    outcome.processed.insert(url)
+                } catch {
+                    outcome.failures.append(error.localizedDescription)
+                }
             }
         }
         return results

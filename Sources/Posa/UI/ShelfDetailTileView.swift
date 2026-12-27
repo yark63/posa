@@ -134,7 +134,7 @@ final class ShelfDetailTileView: NSView, HoverHighlight {
         nameLabel.textColor = Tokens.Color.inkPrimary
         nameLabel.lineBreakMode = .byTruncatingMiddle
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let size = item.byteSize > 0 ? Shelf.formatBytes(item.byteSize) : item.fileExtensionLabel
+        let size = item.byteSize > 0 ? Shelf.formatBytes(item.byteSize, isPartial: item.sizeIsPartial) : item.fileExtensionLabel
         infoLabel.stringValue = size
         if item.isImageFile, let url = item.fileURL {
             // Read away from the main thread: the file may be on a slow disk

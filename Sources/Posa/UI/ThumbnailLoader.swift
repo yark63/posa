@@ -43,7 +43,7 @@ public final class ThumbnailLoader {
         scale: CGFloat,
         completion: @escaping @MainActor (_ image: NSImage, _ isPreview: Bool) -> Void
     ) {
-        let pixelKey = "\(item.dedupKey)@\(Int(pointSize.width))x\(Int(pointSize.height))@\(Int(scale))"
+        let pixelKey = Self.cacheKey(for: item, pointSize: pointSize, scale: scale)
         if let cached = cache[pixelKey] {
             completion(cached.image, cached.isPreview)
             return
@@ -81,6 +81,16 @@ public final class ThumbnailLoader {
                 completion(image, true)
             }
         }
+    }
+
+    /// Carries the date and size of the file: once edited, it gets a new preview.
+    nonisolated static func cacheKey(for item: ShelfItem, pointSize: CGSize, scale: CGFloat) -> String {
+        var version = ""
+        if let path = item.fileURL?.path, let values = try? FileManager.default.attributesOfItem(atPath: path) {
+            let date = (values[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+            version = "#\(date)-\((values[.size] as? NSNumber)?.int64Value ?? 0)"
+        }
+        return "\(item.dedupKey)\(version)@\(Int(pointSize.width))x\(Int(pointSize.height))@\(Int(scale))"
     }
 
     /// Purges all cached thumbnails when no shelves remain open.

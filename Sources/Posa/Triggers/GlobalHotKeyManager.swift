@@ -58,6 +58,8 @@ public final class GlobalHotKeyManager {
     nonisolated(unsafe) private var registration: Registration?
 
     public var onAction: ((Action) -> Void)?
+    /// Shortcuts another app keeps for itself: pressing them does nothing in Posa.
+    public private(set) var takenElsewhere: Set<Action> = []
 
     public init() {}
 
@@ -124,6 +126,7 @@ public final class GlobalHotKeyManager {
     }
 
     public func unregisterAll() {
+        takenElsewhere = []
         registration?.unregister()
         registration = nil
     }
@@ -131,6 +134,15 @@ public final class GlobalHotKeyManager {
     private func register(action: Action, keyCode: UInt32, modifiers: UInt32, into reg: Registration) {
         var ref: EventHotKeyRef?
         let id = EventHotKeyID(signature: Self.signature, id: action.rawValue)
+        // macOS only reveals an exclusive owner to whoever also asks for exclusivity, so it is asked for and given back at once.
+        // An app that merely shares the shortcut stays invisible, but then Posa receives it too.
+        var probe: EventHotKeyRef?
+        let options = OptionBits(kEventHotKeyExclusive)
+        if RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), options, &probe) == noErr, let probe {
+            UnregisterEventHotKey(probe)
+        } else {
+            takenElsewhere.insert(action)
+        }
         let status = RegisterEventHotKey(
             keyCode,
             modifiers,
@@ -141,6 +153,8 @@ public final class GlobalHotKeyManager {
         )
         if status == noErr, let ref {
             reg.hotKeyRefs.append(ref)
+        } else {
+            takenElsewhere.insert(action)
         }
     }
 }

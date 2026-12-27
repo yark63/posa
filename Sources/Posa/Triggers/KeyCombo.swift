@@ -47,7 +47,7 @@ public struct KeyCombo: Equatable, Sendable {
         }
     }
 
-    /// Shortcuts of other apps cannot be detected: macOS does not expose them.
+    /// Shortcuts of other apps are not listed by macOS: see `GlobalHotKeyManager.takenElsewhere`.
     @MainActor
     public func issue() -> Issue? { issue(systemCombos: Self.enabledSystemCombos()) }
 

@@ -141,19 +141,35 @@ public enum BatchRename: Equatable, Sendable {
             if target.lastPathComponent != url.lastPathComponent { targets.append((url, target)) }
         }
 
-        // Two passes through temporary names, so "1 -> 2, 2 -> 1" works. Any failure puts everything back.
+        // A file whose new name is free is renamed directly. Only names that wait for each other ("1 -> 2, 2 -> 1") go
+        // through a temporary one, visible so that nothing is lost if the Mac stops there. Any failure puts everything back.
+        func key(_ url: URL) -> String { url.standardizedFileURL.path.lowercased() }
+        var waiting = targets.map { (from: $0.from, to: $0.to, target: key($0.to)) }
+        var occupied = Set(targets.map { key($0.from) })
         var done: [(from: URL, to: URL)] = []
         do {
-            var parked: [(URL, URL)] = []
-            for (from, to) in targets {
-                let parking = from.deletingLastPathComponent().appendingPathComponent(".posa-\(UUID().uuidString)")
-                try FileManager.default.moveItem(at: from, to: parking)
-                done.append((from, parking))
-                parked.append((parking, to))
-            }
-            for (parking, to) in parked {
-                try FileManager.default.moveItem(at: parking, to: to)
-                done.append((parking, to))
+            while !waiting.isEmpty {
+                var blocked: [(from: URL, to: URL, target: String)] = []
+                for next in waiting {
+                    guard !occupied.contains(next.target) else {
+                        blocked.append(next)
+                        continue
+                    }
+                    try FileManager.default.moveItem(at: next.from, to: next.to)
+                    done.append((next.from, next.to))
+                    occupied.remove(key(next.from))
+                }
+                if blocked.count == waiting.count {
+                    let from = blocked[0].from
+                    let parking = FilePlacement.freeURL(
+                        in: from.deletingLastPathComponent(), stem: "Renommage en cours", ext: from.pathExtension
+                    )
+                    try FileManager.default.moveItem(at: from, to: parking)
+                    done.append((from, parking))
+                    occupied.remove(key(from))
+                    blocked[0].from = parking
+                }
+                waiting = blocked
             }
         } catch {
             for (from, to) in done.reversed() { try? FileManager.default.moveItem(at: to, to: from) }

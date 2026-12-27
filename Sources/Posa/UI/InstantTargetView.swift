@@ -76,8 +76,8 @@ final class InstantTargetView: NSVisualEffectView {
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         isTargeted = false
-        return PasteboardIngester.receive(from: sender.draggingPasteboard) { [weak self] items in
-            if items.isEmpty { NSSound.beep() } else { self?.onDrop?(items) }
-        }
+        return PasteboardIngester.receive(
+            from: sender.draggingPasteboard, completion: PasteboardIngester.delivery(keeping: window) { [weak self] in self?.onDrop?($0) }
+        )
     }
 }

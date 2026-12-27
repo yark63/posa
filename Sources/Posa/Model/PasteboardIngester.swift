@@ -44,12 +44,26 @@ public enum PasteboardIngester {
         }
         onWaiting()
         for promise in promises {
-            promise.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: promiseQueue) { url, error in
+            promise.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: promiseQueue) { @Sendable url, error in
+                // Called on `promiseQueue`: without `@Sendable`, Swift takes this for main thread code
                 let received = error == nil ? url : nil
                 Task { @MainActor in gathering.add(received) }
             }
         }
         return true
+    }
+
+    /// What a drop target hands to `receive`. A promised file may arrive after its window has left the screen
+    /// (shelf closed, screens changed): the window is kept until then, to pass the file on.
+    @MainActor
+    static func delivery(
+        keeping window: NSWindow?, _ deliver: @escaping @MainActor ([ShelfItem]) -> Void
+    ) -> @MainActor ([ShelfItem]) -> Void {
+        { items in
+            withExtendedLifetime(window) {
+                if items.isEmpty { NSSound.beep() } else { deliver(items) }
+            }
+        }
     }
 
     private static let promiseQueue: OperationQueue = {
@@ -74,7 +88,7 @@ public enum PasteboardIngester {
 
         // 2. Web URLs (Safari, Chrome, Helium, etc.)
         if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] {
-            let webURLs = urls.filter { !$0.isFileURL && ($0.scheme == "http" || $0.scheme == "https") }
+            let webURLs = urls.filter(ShelfItem.isWebLink)
             if !webURLs.isEmpty {
                 let title = pasteboard.string(forType: NSPasteboard.PasteboardType("public.url-name"))
                 return webURLs.map { ShelfItem.fromWebURL($0, title: title) }
@@ -106,8 +120,7 @@ public enum PasteboardIngester {
 
             if !trimmed.contains(where: \.isWhitespace),
                let url = URL(string: trimmed),
-               let scheme = url.scheme?.lowercased(),
-               (scheme == "http" || scheme == "https"),
+               ShelfItem.isWebLink(url),
                url.host != nil {
                 return [ShelfItem.fromWebURL(url)]
             }

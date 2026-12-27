@@ -25,8 +25,8 @@ public struct ScriptLibrary: Sendable {
         )
     }
 
-    /// Blocks until the script ends: call it away from the main thread.
-    public static func run(_ script: URL, on files: [URL]) throws {
+    /// Holds no thread while the script works. Cancelling the task stops the script and what it launched.
+    public static func run(_ script: URL, on files: [URL]) async throws {
         let process = Process()
         process.executableURL = script
         process.arguments = files.map(\.path)
@@ -34,10 +34,47 @@ public struct ScriptLibrary: Sendable {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw ScriptError(name: script.lastPathComponent, code: process.terminationStatus)
+        let running = RunningScript(process)
+        let status = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { running.start($0) }
+        } onCancel: {
+            running.stop()
+        }
+        try Task.checkCancellation()
+        guard status == 0 else { throw ScriptError(name: script.lastPathComponent, code: status) }
+    }
+
+    /// The task can be cancelled from any thread, even before the script has started.
+    private final class RunningScript: @unchecked Sendable {
+        private let process: Process
+        private let lock = NSLock()
+        private var isStopped = false
+
+        init(_ process: Process) { self.process = process }
+
+        func start(_ continuation: CheckedContinuation<Int32, any Error>) {
+            lock.withLock {
+                guard !isStopped else { return continuation.resume(throwing: CancellationError()) }
+                process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+                do { try process.run() } catch {
+                    process.terminationHandler = nil
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+
+        /// Asks politely, then insists: a script may ignore the first signal.
+        func stop() {
+            lock.withLock { isStopped = true }
+            send(SIGTERM)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) { self.send(SIGKILL) }
+        }
+
+        private func send(_ signal: Int32) {
+            guard process.isRunning else { return }
+            let id = process.processIdentifier
+            // macOS gives each script a group of its own, shared by the commands it launches
+            kill(getpgid(id) == id ? -id : id, signal)
         }
     }
 

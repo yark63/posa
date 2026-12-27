@@ -141,7 +141,7 @@ struct ShelfSettingsTests {
     }
 
     @Test("Scripts get the paths as they are, and only executable files are listed")
-    func runsScripts() throws {
+    func runsScripts() async throws {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let output = folder.appendingPathComponent("sortie.txt")
@@ -153,11 +153,11 @@ struct ShelfSettingsTests {
         let listed = ScriptLibrary(folder: folder).scripts()
         #expect(listed.map(\.lastPathComponent) == ["Lister"])
         let tricky = URL(fileURLWithPath: "/tmp/a b; $(touch pirate) 'c'.txt")
-        try ScriptLibrary.run(script, on: [tricky])
+        try await ScriptLibrary.run(script, on: [tricky])
         #expect(try String(contentsOf: output, encoding: .utf8) == tricky.path + "\n")
 
         try "#!/bin/sh\nexit 3\n".write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
-        #expect(throws: ScriptLibrary.ScriptError(name: "Lister", code: 3)) { try ScriptLibrary.run(script, on: []) }
+        await #expect(throws: ScriptLibrary.ScriptError(name: "Lister", code: 3)) { try await ScriptLibrary.run(script, on: []) }
     }
 }

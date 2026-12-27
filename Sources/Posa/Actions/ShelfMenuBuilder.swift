@@ -330,6 +330,11 @@ final class ShelfMenuBuilder {
                 }
             }
         }
+        for (id, script) in executor?.runningScripts ?? [] {
+            entries.append(ActionMenuItem("Arrêter « \(script) »", symbol: "stop.circle") { [weak self] in
+                self?.executor?.stopScript(id)
+            })
+        }
         if entries.isEmpty { entries.append(.note("Aucune action enregistrée")) }
         entries.append(.separator())
         entries.append(ActionMenuItem("Gérer mes actions…") { [weak self] in self?.executor?.onOpenPreferences?() })

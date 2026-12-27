@@ -11,7 +11,8 @@ final class ShelfActionController {
 
     var panelProvider: ((UUID) -> FloatingShelfPanel?)?
     /// Files created by an action, to show beside the shelf they come from, or in place of its content.
-    var onResults: ((_ items: [ShelfItem], _ shelfID: UUID, _ replacesContent: Bool) -> Void)?
+    /// `replaced` lists the files whose result takes their place; the others stay on the shelf.
+    var onResults: ((_ items: [ShelfItem], _ shelfID: UUID, _ replaced: Set<URL>?) -> Void)?
     /// Part of a shelf leaves for a shelf of its own.
     var onSplit: ((_ items: [ShelfItem], _ shelfID: UUID) -> Void)?
     var onDockRequested: ((UUID) -> Void)?
@@ -19,6 +20,7 @@ final class ShelfActionController {
     var onExpandRequested: ((UUID) -> Void)?
     var onOpenPreferences: (() -> Void)?
 
+    private var scriptTasks: [(id: UUID, name: String, task: Task<Void, Never>)] = []
     private static let maxSilentOpen = 8
     private static let maxTextBytes = 5_000_000
 
@@ -145,12 +147,19 @@ final class ShelfActionController {
                     "Le dossier « \(folderName) » n'est pas accessible. Sors les fichiers de l'étagère avant de quitter Posa."
                 )
             }
-            onResults?(keptItems, shelfID, replacesContent)
+            onResults?(keptItems, shelfID, replacesContent ? outcome.processed : nil)
         }
         say(message, shelfID: shelfID)
         if preferences.closesAfterAction, message != nil, !replacesContent, outcome.failures.isEmpty { store.closeShelf(shelfID) }
         if !outcome.failures.isEmpty {
             showProblem(action.label, outcome.failures.prefix(6).joined(separator: "\n"), shelfID: shelfID, keepsMessage: true)
+        }
+        if !outcome.firstPictureOnly.isEmpty {
+            showProblem(
+                "Seule la première image a été utilisée",
+                "Animation ou document de plusieurs pages : \(outcome.firstPictureOnly.prefix(6).joined(separator: ", ")). L'original n'a pas changé.",
+                shelfID: shelfID, keepsMessage: true
+            )
         }
     }
 
@@ -183,14 +192,24 @@ final class ShelfActionController {
 
     func run(_ script: URL, on urls: [URL], shelfID: UUID) {
         say("Script en cours…", shelfID: shelfID, lasting: true)
-        Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) { Result { try ScriptLibrary.run(script, on: urls) } }.value
-            switch result {
-            case .success: self?.say("Script terminé", shelfID: shelfID)
-            case .failure(let error): self?.report(error, for: script.lastPathComponent, shelfID: shelfID)
+        let id = UUID()
+        let task = Task { [weak self] in
+            var problem: (any Error)?
+            do { try await ScriptLibrary.run(script, on: urls) } catch { problem = error }
+            self?.scriptTasks.removeAll { $0.id == id }
+            switch problem {
+            case nil: self?.say("Script terminé", shelfID: shelfID)
+            case is CancellationError: self?.say("Script arrêté", shelfID: shelfID)
+            case let error?: self?.report(error, for: script.lastPathComponent, shelfID: shelfID)
             }
         }
+        scriptTasks.append((id, script.deletingPathExtension().lastPathComponent, task))
     }
+
+    /// Scripts still at work, whatever their shelf: it may have been closed since.
+    var runningScripts: [(id: UUID, name: String)] { scriptTasks.map { ($0.id, $0.name) } }
+
+    func stopScript(_ id: UUID) { scriptTasks.first { $0.id == id }?.task.cancel() }
 
     // MARK: - Direct actions
 

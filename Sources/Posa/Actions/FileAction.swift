@@ -129,6 +129,10 @@ public struct ActionOutcome: Equatable, Sendable {
     public var relocated: [URL: URL] = [:]
     public var copiedCount = 0
     public var failures: [String] = []
+    /// Sources whose result was created. The others (failed, or not concerned by the action) must stay on their shelf.
+    public var processed: Set<URL> = []
+    /// Animations and documents with several pages, of which only the first picture was used.
+    public var firstPictureOnly: [String] = []
 
     public init() {}
 }

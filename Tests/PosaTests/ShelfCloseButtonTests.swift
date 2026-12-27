@@ -25,6 +25,11 @@ struct ShelfCloseButtonTests {
         view.mouseUp(with: try event(.leftMouseUp))
     }
 
+    /// Until an animation is over: its length depends on what the other tests do meanwhile.
+    private func wait(until done: () -> Bool) async throws {
+        for _ in 0..<100 where !done() { try await Task.sleep(for: .milliseconds(50)) }
+    }
+
     private func isPile(_ view: NSView?) -> Bool { view is PocketPileView }
 
     @Test func closeStaysReachableInEveryState() async throws {
@@ -47,7 +52,7 @@ struct ShelfCloseButtonTests {
         let files = try #require(hit(panel, fromRight: 98, fromTop: 60))
         #expect(isPile(files))
         try click(files)
-        try await Task.sleep(for: .seconds(1))
+        try await wait { isClose(hit(panel, fromRight: 24, fromTop: 24)) && !isPile(hit(panel, fromRight: 98, fromTop: 60)) }
         #expect(!isPile(hit(panel, fromRight: 98, fromTop: 60)))
         let opened = hit(panel, fromRight: 24, fromTop: 24)
         #expect(isClose(opened))
@@ -56,7 +61,7 @@ struct ShelfCloseButtonTests {
 
         // Emptied from the open view: it used to be gone for good
         panel.update(with: Shelf(id: shelf.id, items: []))
-        try await Task.sleep(for: .seconds(1))
+        try await wait { isClose(hit(panel, fromRight: 26, fromTop: 165)) }
         try click(try #require(hit(panel, fromRight: 26, fromTop: 165)))
         #expect(closed == 2)
     }

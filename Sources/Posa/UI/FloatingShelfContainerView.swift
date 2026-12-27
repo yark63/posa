@@ -30,6 +30,7 @@ final class FloatingShelfContainerView: NSView {
     var onCloseRequested: (() -> Void)?
     var onDockRequested: (() -> Void)?
     var onMenuRequested: (() -> Void)?
+    var menuButtonFrame: NSRect? { squareCard.menuButtonFrame }
     var onOpenIndex: ((Int) -> Void)?
     var onToggleList: (() -> Void)?
     var onInstantAction: ((FileAction, [ShelfItem]) -> Void)?

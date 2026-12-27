@@ -184,6 +184,8 @@ public final class FloatingShelfPanel: NSPanel {
         Self.cardFrame(size: containerView.targetCardSize, windowOrigin: frame.origin)
     }
 
+    var menuButtonFrame: NSRect? { containerView.menuButtonFrame }
+
     public var cardScreen: NSScreen? {
         Self.screen(at: NSPoint(x: cardFrame.midX, y: cardFrame.midY)) ?? screen ?? NSScreen.main
     }

@@ -63,6 +63,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(handleVolumeChange), name: name, object: nil)
+        }
         NSApp.servicesProvider = self
         if isFirstLaunch { openGuide() }
     }
@@ -89,6 +92,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         ThumbnailLoader.shared.purgeCache()
         // Never touches original user files; removes only Posa-managed temp files (clipboard screenshots/text)
         store.cleanupAllManagedTemporaryFiles()
+        // Then what no shelf refers to any more: replaced results, duplicates
+        purgeLeftoverTemporaryFiles()
     }
 
     // MARK: - External Entry Points (Shortcuts, URL scheme, Finder Services)
@@ -145,11 +150,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 shelfID: id, anchor: NSPoint(x: NSEvent.mouseLocation.x, y: (screen?.visibleFrame.maxY ?? NSEvent.mouseLocation.y) - 12)
             )
         }
-        actions.onResults = { [weak self] items, shelfID, replacesContent in
+        actions.onResults = { [weak self] items, shelfID, replaced in
             guard let self else { return }
             // Dropped on an instant action: the shelf was only waiting for the result
-            if replacesContent, let shelf = self.store.shelf(id: shelfID) {
-                self.store.forgetItems(Set(shelf.items.map(\.id)), from: shelfID)
+            if let replaced, let shelf = self.store.shelf(id: shelfID) {
+                let done = shelf.items.filter { $0.fileURL.map(replaced.contains) ?? false }
+                self.store.forgetItems(Set(done.map(\.id)), from: shelfID)
                 self.store.addItems(items, to: shelfID)
                 return
             }
@@ -259,6 +265,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// A disk came or went: the folders watched on it are opened again. What it already held does not count as new.
+    @objc private func handleVolumeChange(_ notification: Notification) {
+        guard let volume = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+        let concerned = folderWatchers.keys.filter { Self.isFolder($0.url, on: volume) }
+        for folder in concerned { folderWatchers.removeValue(forKey: folder)?.stop() }
+        syncFolderWatchers()
+    }
+
+    static func isFolder(_ folder: URL, on volume: URL) -> Bool {
+        folder.standardizedFileURL.path == volume.standardizedFileURL.path || PasteboardIngester.isInside(volume, folder)
+    }
+
     /// Maximum simultaneous shelves opened by a single watched-folder burst when `separateShelves` is enabled.
     static let maxSeparateWatchedShelves = 5
 
@@ -339,6 +357,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Paused while recording, so the current shortcuts can be typed again
                 self.hotKeyManager.register(recording ? [:] : self.preferences.shortcuts)
             },
+            takenShortcuts: { [weak self] in self?.hotKeyManager.takenElsewhere ?? [] },
             onClose: { [weak self] in
                 // Release window immediately on close to keep idle RAM minimal
                 self?.preferencesController = nil
@@ -352,6 +371,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func handleScreenParametersChanged() {
         windows.setupNotchPanels()
+        windows.replaceEdgeTabs()
     }
 
     /// Several changes in a row ask for one refresh only.
@@ -363,7 +383,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// After a crash, Posa's own results and clipboard files could stay behind. Only its private folder is emptied,
+    /// At launch, since a crash can leave results and clipboard files behind, and on quit. Only its private folder is emptied,
     /// and never while another copy of Posa is using it.
     private func purgeLeftoverTemporaryFiles() {
         guard let identifier = Bundle.main.bundleIdentifier,

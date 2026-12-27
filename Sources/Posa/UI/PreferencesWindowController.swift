@@ -37,6 +37,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     let preferences: PreferencesStore
     let updates: UpdateSettings?
     let onRecordingShortcut: (Bool) -> Void
+    let takenShortcuts: () -> Set<GlobalHotKeyManager.Action>
     private let onCloseCallback: () -> Void
     private var selectedTab: Tab = .general
 
@@ -56,11 +57,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         preferences: PreferencesStore,
         updates: UpdateSettings? = nil,
         onRecordingShortcut: @escaping (Bool) -> Void,
+        takenShortcuts: @escaping () -> Set<GlobalHotKeyManager.Action> = { [] },
         onClose: @escaping () -> Void
     ) {
         self.preferences = preferences
         self.updates = updates
         self.onRecordingShortcut = onRecordingShortcut
+        self.takenShortcuts = takenShortcuts
         self.onCloseCallback = onClose
 
         // Same height for every page: the window never jumps under the pointer
@@ -233,12 +236,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         listFade.locations = [0, 24 / height, 1 - 14 / height, 1].map { NSNumber(value: $0) }
         CATransaction.commit()
 
-        let scroll = NSScrollView(frame: listArea.bounds)
+        let scroll = OverlayScrollView(frame: listArea.bounds)
         scroll.autoresizingMask = [.width, .height]
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = document.frame.height > listArea.bounds.height
         scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
         scroll.verticalScrollElasticity = .automatic
         scroll.automaticallyAdjustsContentInsets = false
         scroll.documentView = document

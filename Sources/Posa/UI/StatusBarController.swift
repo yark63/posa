@@ -122,6 +122,12 @@ public final class StatusBarController: NSObject {
             closePopover()
             return
         }
+        // A question is waiting: this menu above it would take its clicks and its keyboard
+        if let question = NSApp.modalWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            question.makeKeyAndOrderFront(nil)
+            return
+        }
         guard let button = statusItem.button, let window = button.window else { return }
         let anchorRect = window.convertToScreen(button.convert(button.bounds, to: nil))
         button.highlight(true)
@@ -152,7 +158,14 @@ public final class StatusBarController: NSObject {
             onClipboard: { [weak self] in self?.onClipboardToShelf?() },
             onReopenLast: { [weak self] in self?.onReopenLastShelf?() },
             onReopenRecent: { [weak self] id in self?.onReopenRecentShelf?(id) },
-            onForgetRecent: { [weak self] id in self?.onForgetRecentShelf?(id) },
+            onForgetRecent: { [weak self] id in
+                // Pinned on purpose, and nothing brings it back: asked first
+                if let pinned = self?.recentShelvesProvider?().first(where: { $0.id == id && $0.isPinned }), !Dialogs.confirm(
+                    "Effacer « \(pinned.summaryTitle) » ?",
+                    detail: "Cette étagère épinglée quitte la liste. Ses fichiers ne sont pas touchés.", button: "Effacer"
+                ) { return }
+                self?.onForgetRecentShelf?(id)
+            },
             onClearRecent: { [weak self] in self?.onClearRecentShelves?() },
             onClearPinned: { [weak self] in
                 guard Dialogs.confirm(
@@ -218,6 +231,8 @@ final class StatusBarPopoverPanel: GlassPopoverPanel {
         contentView = root
 
         position(below: anchorRect, size: NSSize(width: Tokens.Layout.menuWidth, height: height))
+        // The icon also answers a little around itself, up to the edge of the screen
+        openerRect = anchorRect.insetBy(dx: -3, dy: -8)
         installDismissMonitors()
     }
 

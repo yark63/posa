@@ -15,6 +15,18 @@ enum ImageProcessor {
         return isTurned ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
     }
 
+    private static let severalPictureTypes: Set<String> = [
+        "com.compuserve.gif", "public.png", "org.webmproject.webp", "public.tiff", "public.heic", "public.heics", "public.heif"
+    ]
+
+    /// Frames of an animation or pages of a document. Always 1 for the other formats: a camera file or an icon also holds
+    /// several pictures, but they are versions of the same one.
+    static func pictureCount(of url: URL) -> Int {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let type = CGImageSourceGetType(source) as String?, severalPictureTypes.contains(type) else { return 1 }
+        return CGImageSourceGetCount(source)
+    }
+
     private static let maxStitchSide = 30_000
     private static let maxStitchPixels: Int64 = 250_000_000
 

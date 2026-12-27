@@ -48,6 +48,8 @@ public final class RecentShelvesArchive {
         let url: URL
         let isDirectory: Bool
         let byteSize: Int64
+        // Absent from files written by older versions
+        var sizeIsPartial: Bool?
     }
 
     private let fileURL: URL
@@ -126,7 +128,10 @@ public final class RecentShelvesArchive {
         switch item.kind {
         case .file(let url, let isDirectory, let isManagedTemporary):
             guard !isManagedTemporary else { return nil }
-            return Item(name: item.displayName, url: url, isDirectory: isDirectory, byteSize: item.byteSize)
+            return Item(
+                name: item.displayName, url: url, isDirectory: isDirectory, byteSize: item.byteSize,
+                sizeIsPartial: item.sizeIsPartial ? true : nil
+            )
         case .webURL(let url, _):
             return Item(name: item.displayName, url: url, isDirectory: false, byteSize: 0)
         case .text:
@@ -135,9 +140,10 @@ public final class RecentShelvesArchive {
     }
 
     private static func shelfItem(_ item: Item) -> ShelfItem? {
+        guard item.url.isFileURL || ShelfItem.isWebLink(item.url) else { return nil }
         let kind: ShelfItem.Kind = item.url.isFileURL
             ? .file(url: item.url, isDirectory: item.isDirectory, isManagedTemporary: false)
             : .webURL(url: item.url, title: item.name)
-        return ShelfItem(kind: kind, displayName: item.name, byteSize: item.byteSize)
+        return ShelfItem(kind: kind, displayName: item.name, byteSize: item.byteSize, sizeIsPartial: item.sizeIsPartial ?? false)
     }
 }

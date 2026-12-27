@@ -221,6 +221,8 @@ private final class NotchShelfRootView: NSView, NSDraggingSource {
     private var isPointerHovered = false
     private var trackingArea: NSTrackingArea?
     private var mouseDownPoint: NSPoint?
+    /// As it was when the drag began: files may join the shelf before the drop.
+    private var draggedShelf: Shelf?
 
     private let backgroundView = NSView()
     private let leftThumbStack = NSStackView()
@@ -412,22 +414,8 @@ private final class NotchShelfRootView: NSView, NSDraggingSource {
         guard hypot(current.x - start.x, current.y - start.y) >= 4.0 else { return }
         mouseDownPoint = nil
 
-        let dragItems: [NSDraggingItem] = shelf.items.enumerated().map { idx, item in
-            let dragItem = NSDraggingItem(pasteboardWriter: item.makePasteboardWriter(inBatch: shelf.items.count > 1))
-            let offset = CGFloat(min(idx, 4)) * 3.0
-            let iconSize = CGSize(width: 44, height: 44)
-            let frame = NSRect(x: current.x - 22 + offset, y: current.y - 22 - offset, width: iconSize.width, height: iconSize.height)
-            let image: NSImage
-            if let fileURL = item.fileURL {
-                image = NSWorkspace.shared.icon(forFile: fileURL.path)
-            } else {
-                image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil) ?? NSImage()
-            }
-            image.size = iconSize
-            dragItem.setDraggingFrame(frame, contents: image)
-            return dragItem
-        }
-        beginDraggingSession(with: dragItems, event: event, source: self)
+        draggedShelf = shelf
+        ShelfDragOut.begin(shelf.items, from: self, with: event, iconSide: 44)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -439,13 +427,14 @@ private final class NotchShelfRootView: NSView, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        // Originals stay in their folder unless the user ticked "Déplacer"
-        movesOnDragOut && context == .outsideApplication ? [.move, .copy, .generic] : .copy
+        ShelfDragOut.operations(moving: movesOnDragOut, in: context)
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        guard !operation.isEmpty, let shelf else { return }
-        onDragOutEnded?(shelf, operation)
+        let dragged = draggedShelf
+        draggedShelf = nil
+        guard !operation.isEmpty, let dragged else { return }
+        onDragOutEnded?(dragged, operation)
     }
 
     // MARK: - NSDraggingDestination
@@ -467,13 +456,9 @@ private final class NotchShelfRootView: NSView, NSDraggingSource {
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        let taken = PasteboardIngester.receive(from: sender.draggingPasteboard) { [weak self] items in
-            guard !items.isEmpty else {
-                NSSound.beep()
-                return
-            }
-            self?.onDropItems?(items)
-        }
+        let taken = PasteboardIngester.receive(
+            from: sender.draggingPasteboard, completion: PasteboardIngester.delivery(keeping: window) { [weak self] in self?.onDropItems?($0) }
+        )
         if !taken { onDragHoverChanged?(false) }
         return taken
     }

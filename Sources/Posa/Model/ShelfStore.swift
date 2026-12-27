@@ -98,7 +98,7 @@ public struct Shelf: Identifiable, Equatable, Sendable {
     }
 
     public var formattedSize: String {
-        Self.formatBytes(totalBytes)
+        Self.formatBytes(totalBytes, isPartial: items.contains(where: \.sizeIsPartial))
     }
 
     /// Compact footer metadata line matching DESIGN.md ("14,2 Mo · Espace").
@@ -123,8 +123,9 @@ public struct Shelf: Identifiable, Equatable, Sendable {
         return formattedCount
     }
 
-    public static func formatBytes(_ bytes: Int64, locale: Locale = Locale(identifier: "fr_FR")) -> String {
-        max(0, bytes).formatted(.byteCount(style: .file).locale(locale))
+    /// `isPartial`: a huge folder was not counted to the end.
+    public static func formatBytes(_ bytes: Int64, isPartial: Bool = false, locale: Locale = Locale(identifier: "fr_FR")) -> String {
+        (isPartial ? "+ de " : "") + max(0, bytes).formatted(.byteCount(style: .file).locale(locale))
     }
 }
 
@@ -301,7 +302,7 @@ public final class ShelfStore {
                     url: target, isDirectory: isDirectory,
                     isManagedTemporary: isManagedTemporary && PasteboardIngester.isInside(PasteboardIngester.defaultTempDirectory(), target)
                 ),
-                displayName: target.lastPathComponent, byteSize: item.byteSize, addedAt: item.addedAt
+                displayName: target.lastPathComponent, byteSize: item.byteSize, sizeIsPartial: item.sizeIsPartial, addedAt: item.addedAt
             )
         }
         for index in shelves.indices { shelves[index].items = shelves[index].items.map(follow) }
@@ -365,15 +366,21 @@ public final class ShelfStore {
         }
     }
 
-    /// Reopens the most recently closed shelf or restores the most recently removed item (`Cmd+Z`).
+    /// Reopens the most recently closed shelf or restores the most recently removed item (`Cmd+Z`), with only the items
+    /// accepted by `isAvailable`. What has nothing left to show is skipped and stays in the list: its disk may come back.
     @discardableResult
-    public func undo() -> ShelfUndoResult? {
-        guard let action = undoStack.popLast() else {
-            return nil
-        }
+    public func undo(isAvailable: (ShelfItem) -> Bool = { _ in true }) -> ShelfUndoResult? {
+        guard let last = undoStack.lastIndex(where: {
+            switch $0 {
+            case .reopenShelf(let shelf): return shelf.items.contains(where: isAvailable)
+            case .restoreItem(let item, _, _): return isAvailable(item)
+            }
+        }) else { return nil }
+        let action = undoStack.remove(at: last)
 
         switch action {
         case .reopenShelf(var shelf):
+            shelf.items = shelf.items.filter(isAvailable)
             shelf.dockEdge = nil
             shelf.closedAt = nil
             // The notch shows one shelf only, and can be turned off: reopened there, this one could stay invisible

@@ -1,6 +1,6 @@
 import AppKit
 
-/// Single code source of truth matching `DESIGN.md` (Direction B: "Le Galet").
+/// Single code source of truth matching `DESIGN.md` ("La poche", colors and glass from "Le Galet").
 /// Any visual change is a design decision first, a value here second.
 public enum Tokens {
 
@@ -33,6 +33,16 @@ public enum Tokens {
             }
         }
 
+        /// Front of a small pocket in the menu: solid, it hides the bottom of the files.
+        public static let menuPocketFront = NSColor(name: nil) { appearance in
+            appearance.isDark ? NSColor(red: 0.17, green: 0.19, blue: 0.23, alpha: 1) : NSColor(red: 0.97, green: 0.98, blue: 0.99, alpha: 1)
+        }
+
+        /// White edge of the files in the pocket, like a print.
+        public static let pocketCardEdge = NSColor(name: nil) { appearance in
+            NSColor(white: 1, alpha: appearance.isDark ? 0.86 : 1)
+        }
+
         /// Thumbnail tile & rear stack card backing inside the floating pebble (light/dark adaptive).
         public static let surfaceTile = NSColor(name: nil) { appearance in
             if appearance.isDark {
@@ -48,24 +58,6 @@ public enum Tokens {
                 return NSColor(white: 1.0, alpha: 0.14)
             } else {
                 return NSColor(white: 0.0, alpha: 0.08)
-            }
-        }
-
-        /// Smooth solid concentric optical glass ring for the empty pebble (no dashes).
-        public static let emptyRingStroke = NSColor(name: nil) { appearance in
-            if appearance.isDark {
-                return NSColor(white: 1.0, alpha: 0.16)
-            } else {
-                return NSColor(white: 1.0, alpha: 0.66)
-            }
-        }
-
-        /// Luminous inner wash for the empty glass pebble ring.
-        public static let emptyRingFill = NSColor(name: nil) { appearance in
-            if appearance.isDark {
-                return NSColor(white: 1.0, alpha: 0.05)
-            } else {
-                return NSColor(white: 1.0, alpha: 0.22)
             }
         }
 
@@ -186,14 +178,8 @@ public enum Tokens {
             }
         }
 
-        /// Quiet hint ink inside the empty pebble.
-        public static let inkEmptyHint = NSColor(name: nil) { appearance in
-            if appearance.isDark {
-                return NSColor(white: 1.0, alpha: 0.56)
-            } else {
-                return NSColor(white: 0.0, alpha: 0.54)
-            }
-        }
+        /// Dot of a waiting update, the only use of red as a signal.
+        public static let updateBadge = NSColor.systemRed
 
         /// Subtle hover fill for monochrome circular icon buttons.
         public static let iconButtonHover = NSColor(name: nil) { appearance in
@@ -265,11 +251,16 @@ public enum Tokens {
                 : NSColor(srgbRed: 244.0 / 255.0, green: 245.0 / 255.0, blue: 248.0 / 255.0, alpha: 1.0)
         }
 
-        /// Body of the pebbles drawn in the guide.
-        public static let guidePebble = NSColor(name: nil) { appearance in
+        /// Front of the pockets drawn in the guide: solid, it hides the bottom of the files.
+        public static let guidePocket = NSColor(name: nil) { appearance in
             appearance.isDark
                 ? NSColor(srgbRed: 52.0 / 255.0, green: 58.0 / 255.0, blue: 70.0 / 255.0, alpha: 1.0)
-                : NSColor(white: 1.0, alpha: 0.86)
+                : NSColor(white: 1.0, alpha: 1.0)
+        }
+
+        /// The strip of their back above it.
+        public static let guidePocketBack = NSColor(name: nil) { appearance in
+            NSColor(white: 1.0, alpha: appearance.isDark ? 0.12 : 0.6)
         }
 
         /// Optical Cobalt gradient of the app icon (`#3B8CFF` -> `#0B4DD6`).
@@ -325,9 +316,6 @@ public enum Tokens {
         /// Total size ("14,2 Mo") & metadata — SF Pro Rounded 10.5 pt Regular with tabular digits.
         public static let textMeta = rounded(ofSize: 10.5, weight: .regular, tabular: true)
 
-        /// Quiet empty-pebble hint ("Déposer ici") — SF Pro Rounded 11.5 pt Medium.
-        public static let textEmptyHint = rounded(ofSize: 11.5, weight: .medium, tabular: false)
-
         /// 1-line notch badge ("3 · 14,2 Mo") — SF Pro Rounded 11 pt Semibold with tabular digits.
         public static let textNotch = rounded(ofSize: 11.0, weight: .semibold, tabular: true)
 
@@ -340,7 +328,7 @@ public enum Tokens {
         /// Headline of the guide — SF Pro Rounded 20 pt Semibold.
         public static let textGuideTitle = rounded(ofSize: 20.0, weight: .semibold, tabular: false)
 
-        /// Verb under each pebble of the guide — SF Pro Rounded 15 pt Semibold.
+        /// Verb under each pocket of the guide — SF Pro Rounded 15 pt Semibold.
         public static let textGuideStep = rounded(ofSize: 15.0, weight: .semibold, tabular: false)
 
         /// Section heading in Settings — SF Pro Rounded 12.5 pt Semibold.
@@ -359,33 +347,33 @@ public enum Tokens {
     }
 
     public enum Layout {
-        // Le Galet: 4:5 vertical refractive glass pebble with top grab handle + integrated close ×
-        public static let floatingWidth: CGFloat = 164
+        // La poche: a glass pocket, the files stick out of it. Distances from the top of the whole footprint
+        public static let floatingWidth: CGFloat = 196
         public static let floatingHeight: CGFloat = 206
-        /// Backward-compatible alias equal to pebble width.
         public static var floatingSquareSize: CGFloat { floatingWidth }
-        public static let floatingCornerRadius: CGFloat = 32
-        public static let floatingPadding: CGFloat = 10
-        public static let emptyRingCornerRadius: CGFloat = 22 // exact concentric: 32 - 10
-        public static let frontPreviewRadius: CGFloat = 22    // exact concentric: 32 - 10
-        public static let handleBarHeight: CGFloat = 34
-        public static let grabberWidth: CGFloat = 34
-        public static let grabberHeight: CGFloat = 4
-        public static let stackRearPrimaryRadius: CGFloat = 18
-        public static let stackRearSecondaryRadius: CGFloat = 14
-        public static let pebbleLipHeight: CGFloat = 42
-        public static let lipActionChipSize: CGFloat = 24     // exact 1:1 Cobalt circle inside pebble lip
-        public static let magneticDropHalo: CGFloat = 24      // forgiving drop catch margin around pebble
+        public static let floatingCornerRadius: CGFloat = 30  // bottom of the pocket
+        public static let pocketMouthRadius: CGFloat = 14     // top of its front
+        public static let pocketFrontTop: CGFloat = 124
+        public static var pocketFrontHeight: CGFloat { floatingHeight - pocketFrontTop }
+        public static let pocketBackTop: CGFloat = 104        // 20 pt of the back show above the front
+        public static let pocketBackHeight: CGFloat = 64      // the rest is hidden by the front
+        public static let pocketBackRadius: CGFloat = 18
+        public static let pocketMouth: CGFloat = 134          // comes under the pointer when the shelf opens
+        public static let pocketLabelInset: CGFloat = 18
+        public static let pocketButtonInset: CGFloat = 26     // center of the last button, from the right edge
+        public static let pocketCardWidth: CGFloat = 116      // white edge included
+        public static let pocketCardHeight: CGFloat = 130
+        public static let pocketCardTop: CGFloat = 12
+        public static let pocketCardRadius: CGFloat = 14
+        public static let pocketCardEdge: CGFloat = 2
+        public static let pocketDropHeight: CGFloat = 90      // the files fall in from there
+        public static let lipActionChipSize: CGFloat = 24     // exact 1:1 Cobalt circle, same size as the close button
+        public static let magneticDropHalo: CGFloat = 24      // forgiving drop catch margin around the pocket
 
-        /// Preview fitting box inside the upper pebble frame (for non-photo document pages).
-        public static let stackPreviewBox = CGSize(width: 144, height: 124)
-        public static let stackPictureRadius: CGFloat = 22
-        public static let stackPageRadius: CGFloat = 12
         public static let tilePageRadius: CGFloat = 5
-        public static let closeButtonSize: CGFloat = 20       // drawn circle, right edge on the preview's
+        public static let closeButtonSize: CGFloat = 24       // drawn circle
         public static let closeButtonHitSize: CGFloat = 32    // clickable square around it, lights up as a whole
-        public static let closeButtonCenter: CGFloat = 20     // from the top and the right; the grabber shares this line
-        public static let closeButtonGap: CGFloat = 0         // integrated inside the pebble (zero air gap)
+        public static let closeButtonGap: CGFloat = 0         // integrated inside the pocket (zero air gap)
 
         // Liquid Glass Detail Gallery: card size follows the item count (see `ShelfDetailLayout`)
         public static let tileSide: CGFloat = 64
@@ -411,29 +399,54 @@ public enum Tokens {
         public static let edgeSnapDistance: CGFloat = 14
         public static let shelfTintOpacity: CGFloat = 0.14
 
-        // Menu bar popover: three actions, then the shelves on the same three columns, 3 x 96 + 2 x 8 + 2 x 12 = 328 pt
+        // Menu bar popover: 3 small pockets of 84 + 2 x 14 between them + 2 x 18 around = 316 pt
         public static let menuBarMarkHeight: CGFloat = 16
         public static let menuBarMarkFileOpacity: CGFloat = 0.5
-        public static let menuWidth: CGFloat = 328
+        public static let updateBadgeSize: CGFloat = 6        // exact 1:1 circle
+        public static let updateBadgeGap: CGFloat = 1.25      // clear ring between the dot and the icon
+        public static let menuWidth: CGFloat = 316
         public static let menuCornerRadius: CGFloat = 28
-        public static let menuPadding: CGFloat = 12
-        public static let menuGap: CGFloat = 8
+        public static let menuPadding: CGFloat = 18
         public static let menuColumns: Int = 3
         public static let menuMaxShelves: Int = 6
-        public static let menuCellWidth: CGFloat = 96
-        public static let menuCellHeight: CGFloat = 120       // exact 4:5, like the pebble
-        public static let menuCellRadius: CGFloat = 16        // exact concentric: 28 - 12
-        public static let menuLipHeight: CGFloat = 36         // name and detail, straight on the glass
-        public static let menuSectionGap: CGFloat = 14
-        public static let menuActionHeight: CGFloat = 72
+        public static let menuColumnGap: CGFloat = 14
+        public static let menuLineGap: CGFloat = 18
+        public static let menuGap: CGFloat = 10
+        public static let menuSectionGap: CGFloat = 20
+        public static let menuRowOutset: CGFloat = 8          // rows and footer reach closer to the edge than the pockets
+        public static let menuMainHeight: CGFloat = 54
+        public static let menuSecondHeight: CGFloat = 44
+        public static let menuRowHeight: CGFloat = 36
+        public static let menuRowRadius: CGFloat = 11
+        public static let menuRoundSize: CGFloat = 50         // exact 1:1 circle
         public static let menuBadgeSize: CGFloat = 18         // exact 1:1 circle
 
-        // Guide: the pebble at 58 %, same 4:5 shape
-        public static let guidePebbleWidth: CGFloat = 96
-        public static let guidePebbleHeight: CGFloat = 120
-        public static let guidePebbleRadius: CGFloat = 20
-        public static let guidePebblePadding: CGFloat = 6
-        public static let guidePreviewRadius: CGFloat = 14    // exact concentric: 20 - 6
+        // Small pocket of the menu
+        public static let menuCellWidth: CGFloat = 84
+        public static let menuCellHeight: CGFloat = 106
+        public static let menuPocketFrontHeight: CGFloat = 50
+        public static let menuPocketBackHeight: CGFloat = 40
+        public static let menuPocketBackBottom: CGFloat = 22
+        public static let menuPocketBackRadius: CGFloat = 12
+        public static let menuPocketTopRadius: CGFloat = 9
+        public static let menuPocketBottomRadius: CGFloat = 17
+        public static let menuCardWidth: CGFloat = 50
+        public static let menuCardHeight: CGFloat = 62
+        public static let menuCardRadius: CGFloat = 8
+        public static let menuCardEdge: CGFloat = 1.5
+        public static let menuCardLift: CGFloat = 5
+
+        // Menu of a shelf, behind the three dots
+        public static let paletteWidth: CGFloat = 288
+        public static let palettePadding: CGFloat = 12
+
+        // Guide: the pocket at 55 %
+        public static let guidePocketWidth: CGFloat = 108
+        public static let guidePocketHeight: CGFloat = 114
+        public static let guidePocketFrontHeight: CGFloat = 45
+        public static let guideCardWidth: CGFloat = 60
+        public static let guideCardHeight: CGFloat = 67
+        public static let guideCardRadius: CGFloat = 8
         public static let guideBandRadius: CGFloat = 20
 
         // 1-Line Notch Shelf

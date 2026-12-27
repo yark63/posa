@@ -31,13 +31,78 @@ final class ShelfActionController {
 
     // MARK: - Menu
 
-    func imagesMenu(for shelfID: UUID, items: [ShelfItem]) -> NSMenu? {
+    // Pages of the palette. The right-click menu below keeps everything in one place.
+
+    /// The usual conversions first, one click each.
+    func paletteImages(for shelfID: UUID, items: [ShelfItem]) -> [NSMenuItem] {
         let count = items.compactMap(\.fileURL).filter(FileActionRunner.isImage).count
-        guard count > 0 else { return nil }
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        imageEntries(shelfID, items, count: count).forEach(menu.addItem)
-        return menu
+        let all = imageEntries(shelfID, items, count: count)
+        func named(_ title: String) -> [NSMenuItem] { all.filter { $0.title == title } }
+        let resize = named("Redimensionner")
+        resize.forEach { $0.title = "Réduire la taille" }
+        let formats: [NSMenuItem] = [ImageFormat.heic, .tiff].map { entry(.convert($0), shelfID, items) }
+        return [.convert(.jpeg), .convert(.png)].map { entry($0, shelfID, items) } + resize
+            + [FileAction.makePDF, .extractText].map { entry($0, shelfID, items) }
+            + [.separator()] + named("Compresser") + named("Assembler")
+            + [.submenu("Autres formats", symbol: FileAction.convert(.heic).symbolName, items: formats), entry(.removeMetadata, shelfID, items)]
+    }
+
+    func paletteOthers(for shelfID: UUID, items: [ShelfItem], sharePoint: @escaping () -> (NSView, NSRect)?) -> [NSMenuItem] {
+        guard let shelf = store.shelf(id: shelfID) else { return [] }
+        let urls = items.compactMap(\.fileURL)
+        let shares: [NSMenuItem] = [.mail, .messages].map { entry($0, shelfID, items) } + [
+            ActionMenuItem("Autres partages…", symbol: "square.and.arrow.up") { [weak self] in
+                guard let (view, rect) = sharePoint() else { return }
+                let picker = NSSharingServicePicker(items: items.map(\.shareableObject))
+                self?.sharePicker = picker
+                picker.show(relativeTo: rect, of: view, preferredEdge: .minY)
+            }
+        ]
+        // Preview, copy, ZIP and images are already on the first page
+        let elsewhere = ["Coup d'œil", "Copier", "Copier les \(items.count) éléments", "Copier vers…", FileAction.zip.label, "Images", "Mes actions"]
+        func rest(_ entries: [NSMenuItem]) -> [NSMenuItem] { entries.filter { !elsewhere.contains($0.title) } }
+        let mine = LazyMenu { [weak self] in
+            guard let self else { return [] }
+            let recent = self.recentEntries(shelfID, items)
+            return recent + (recent.isEmpty ? [] : [.separator()]) + self.customEntries(shelfID, items, urls)
+        }
+        let groups: [[NSMenuItem]] = [
+            selectionEntries(shelf, items),
+            rest(openEntries(shelfID, items)),
+            [.submenu("Partager", symbol: "square.and.arrow.up", items: shares), .submenu("Mes actions et récentes", symbol: "star", menu: mine)],
+            rest(copyEntries(shelfID, items)),
+            rest(fileEntries(shelfID, items))
+        ]
+        return Array(groups.filter { !$0.isEmpty }.joined(separator: [.separator()]))
+    }
+
+    /// What the color dots and the copy or move switch of the same page do not cover.
+    func paletteOptions(for shelfID: UUID) -> [NSMenuItem] {
+        guard let shelf = store.shelf(id: shelfID) else { return [] }
+        let store = store
+        return [
+            renameEntry(shelf),
+            sortEntry(shelf),
+            .submenu("Règles de sortie", symbol: "slider.horizontal.3", items: ownRuleEntries(shelf)),
+            ActionMenuItem("Garder sur ce bureau", symbol: "macwindow", isOn: shelf.staysOnOneSpace) { store.setStaysOnOneSpace(!shelf.staysOnOneSpace, for: shelfID) }
+        ]
+    }
+
+    private func renameEntry(_ shelf: Shelf) -> NSMenuItem {
+        let store = store
+        return ActionMenuItem("Nommer l'étagère…", symbol: "character.cursor.ibeam") {
+            guard let name = Dialogs.askText(
+                "Nom de l'étagère", detail: "Laisse vide pour revenir au nom automatique.", value: shelf.customName ?? ""
+            ) else { return }
+            store.rename(shelf.id, to: name)
+        }
+    }
+
+    private func sortEntry(_ shelf: Shelf) -> NSMenuItem {
+        let store = store
+        return .submenu("Trier par", symbol: "arrow.up.arrow.down", items: ShelfSort.allCases.map { order in
+            ActionMenuItem(order.label, isOn: shelf.sortOrder == order) { store.sort(shelf.id, by: order) }
+        })
     }
 
     func copyToChosenFolder(_ items: [ShelfItem], shelfID: UUID) {
@@ -261,16 +326,9 @@ final class ShelfActionController {
             return item
         }
         return [
-            .submenu("Trier par", symbol: "arrow.up.arrow.down", items: ShelfSort.allCases.map { order in
-                ActionMenuItem(order.label, isOn: shelf.sortOrder == order) { store.sort(id, by: order) }
-            }),
+            sortEntry(shelf),
             .submenu("Personnaliser", symbol: "paintbrush", items: [
-                ActionMenuItem("Nommer l'étagère…") {
-                    guard let name = Dialogs.askText(
-                        "Nom de l'étagère", detail: "Laisse vide pour revenir au nom automatique.", value: shelf.customName ?? ""
-                    ) else { return }
-                    store.rename(id, to: name)
-                },
+                renameEntry(shelf),
                 .submenu("Couleur", items: colors),
                 ActionMenuItem("Épingler dans la liste", isOn: shelf.isPinned) { store.setPinned(!shelf.isPinned, for: id) },
                 ActionMenuItem("Garder sur ce bureau", isOn: shelf.staysOnOneSpace) { store.setStaysOnOneSpace(!shelf.staysOnOneSpace, for: id) }

@@ -7,7 +7,7 @@ import ServiceManagement
 @MainActor
 public final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     public enum Tab: String, CaseIterable {
-        case general, shelf, triggers, actions, folders
+        case general, shelf, triggers, actions, folders, updates
 
         var label: String {
             switch self {
@@ -16,6 +16,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             case .triggers: return "Déclencheurs"
             case .actions: return "Actions"
             case .folders: return "Dossiers"
+            case .updates: return "Mises à jour"
             }
         }
 
@@ -26,6 +27,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             case .triggers: return "cursorarrow.motionlines"
             case .actions: return "star"
             case .folders: return "folder.badge.gearshape"
+            case .updates: return "arrow.down.circle"
             }
         }
     }
@@ -101,6 +103,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         Task { [weak self] in self?.showSelectedPage() }
     }
 
+    /// A check just ended: the other pages stay as they are, a shortcut may be being recorded there.
+    func refreshUpdates() {
+        updateSidebarSelection()
+        if selectedTab == .updates { refreshState() }
+    }
+
     // MARK: - Sidebar Shell
 
     private func buildShell(in root: NSView) {
@@ -123,7 +131,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         navStack.translatesAutoresizingMaskIntoConstraints = false
         sidebarView.addSubview(navStack)
 
-        for tab in Tab.allCases {
+        // No updates outside of a real Posa.app: no page about them either
+        for tab in Tab.allCases where tab != .updates || updates != nil {
             let btn = SidebarTabButton(title: tab.label, symbolName: tab.symbolName)
             btn.onSelect = { [weak self] in self?.select(tab) }
             navStack.addArrangedSubview(btn)
@@ -159,6 +168,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func updateSidebarSelection() {
         for (tab, button) in sidebarButtons {
             button.isSelected = (tab == selectedTab)
+            // The open page already says it, and red does not read on cobalt
+            button.showsBadge = tab == .updates && tab != selectedTab && updates?.pendingVersion() != nil
         }
     }
 
@@ -241,7 +252,61 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .triggers: return triggerSections()
         case .actions: return actionSections()
         case .folders: return folderSections()
+        case .updates: return updateSections()
         }
+    }
+
+    private func updateSections() -> [NSView] {
+        guard let updates else { return [] }
+        let pending = updates.pendingVersion()
+        let checked = updates.lastCheck().map { "Dernière vérification : \(Self.checkDate.string(from: $0))." } ?? "Pas encore vérifié."
+        let state = pending.map {
+            statusRow("Posa \($0) est disponible", "Tu utilises la \(updates.version).", button: "Installer…", isMain: true, onClick: updates.check)
+        } ?? statusRow("Posa \(updates.version)", checked, button: "Vérifier maintenant", isMain: false, onClick: updates.check)
+
+        return [
+            card([state]),
+            card([toggle("Vérifier une fois par jour", updates.checksDaily()) { updates.setChecksDaily($0) }]),
+            note("Quand une version est prête, un point rouge apparaît sur l'icône de Posa. Rien ne s'installe sans ton clic."),
+            note("Posa lit la page des versions sur GitHub, rien d'autre ne sort de ton Mac.")
+        ]
+    }
+
+    /// "aujourd'hui à 09:03"
+    private static let checkDate: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "fr_FR")
+        format.dateStyle = .medium
+        format.timeStyle = .short
+        format.doesRelativeDateFormatting = true
+        return format
+    }()
+
+    /// Two lines on the left, one button on the right.
+    private func statusRow(_ title: String, _ detail: String, button action: String, isMain: Bool, onClick: @escaping () -> Void) -> NSView {
+        let name = NSTextField(labelWithString: title)
+        name.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        name.textColor = Tokens.Color.inkPrimary
+        let info = NSTextField(labelWithString: detail)
+        info.font = .systemFont(ofSize: 11.5)
+        info.textColor = Tokens.Color.inkSecondary
+        for label in [name, info] {
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        let text = NSStackView(views: [name, info])
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 2
+        let control = ActionButton(title: action, onClick: onClick)
+        if isMain {
+            control.bezelColor = Tokens.Color.actionFill
+            control.keyEquivalent = "\r"
+        }
+        let row = NSStackView(views: [text, NSView(), control])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        return row
     }
 
     private func generalSections() -> [NSView] {
@@ -263,21 +328,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             toggle("Rendre une nouvelle étagère active au clavier", preferences.focusesNewShelf) { preferences.focusesNewShelf = $0 }
         ])
 
-        var updateSections: [NSView] = []
-        if let updates {
-            updateSections = [
-                header("Mises à jour"),
-                card([toggle("Vérifier une fois par jour", updates.checksDaily()) { updates.setChecksDaily($0) }]),
-                note("Posa \(updates.version). Posa lit la page des versions sur GitHub, rien d'autre ne sort de ton Mac."),
-                button("Vérifier maintenant…") { updates.check() }
-            ]
-        }
-
         return [
             card(startupRows),
             behaviorCard,
-            note("Secouer la souris ouvre toujours l'étagère sous le curseur.")
-        ] + updateSections + [
+            note("Secouer la souris ouvre toujours l'étagère sous le curseur."),
             header("Repartir de zéro"),
             button("Rétablir les réglages d'origine…") { [weak self] in
                 guard Dialogs.confirm(
@@ -708,7 +762,14 @@ private final class SidebarTabButton: NSView {
     private var isHovered = false
     private var trackingArea: NSTrackingArea?
 
+    private let badge = UpdateBadge()
     var isSelected = false { didSet { applyColors() } }
+    var showsBadge = false {
+        didSet {
+            badge.isHidden = !showsBadge
+            setAccessibilityLabel(showsBadge ? "\(label.stringValue), version disponible" : label.stringValue)
+        }
+    }
     var onSelect: (() -> Void)?
 
     init(title: String, symbolName: String) {
@@ -727,10 +788,14 @@ private final class SidebarTabButton: NSView {
         label.font = .systemFont(ofSize: 13, weight: .medium)
         label.translatesAutoresizingMaskIntoConstraints = false
 
+        badge.isHidden = true
         addSubview(iconView)
         addSubview(label)
+        addSubview(badge)
 
         NSLayoutConstraint.activate([
+            badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            badge.centerYAnchor.constraint(equalTo: centerYAnchor),
             iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
             iconView.widthAnchor.constraint(equalToConstant: 18),

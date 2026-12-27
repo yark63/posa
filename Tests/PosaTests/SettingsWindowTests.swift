@@ -48,7 +48,9 @@ struct SettingsWindowTests {
         }
         #expect(try guide("⌃ P").contains { $0.contains("⌃ P") })
         #expect(try !guide(nil).contains { $0.contains("⌥") })
-        #expect(Tokens.Layout.guidePreviewRadius == Tokens.Layout.guidePebbleRadius - Tokens.Layout.guidePebblePadding)
-        #expect(Tokens.Layout.guidePebbleWidth / Tokens.Layout.guidePebbleHeight == 0.8)
+        // The pocket of the guide keeps the proportions of the real one
+        let scale = Tokens.Layout.guidePocketWidth / Tokens.Layout.floatingWidth
+        #expect(abs(Tokens.Layout.guidePocketHeight - Tokens.Layout.floatingHeight * scale) < 1)
+        #expect(abs(Tokens.Layout.guidePocketFrontHeight - Tokens.Layout.pocketFrontHeight * scale) < 1)
     }
 }

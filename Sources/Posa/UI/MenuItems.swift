@@ -23,7 +23,7 @@ final class ActionMenuItem: NSMenuItem {
         fatalError("init(coder:) not supported")
     }
 
-    @objc private func run() { handler() }
+    @objc func run() { handler() }
 }
 
 /// Submenu filled only when the user opens it.

@@ -21,14 +21,16 @@ struct StatusBarMenuTests {
         return controller.makePopoverRootView() as! StatusBarPopoverRootView
     }
 
-    private func cells(in view: NSView) -> [ShelfPebbleCell] {
-        view.subviews.flatMap { ($0 as? ShelfPebbleCell).map { [$0] } ?? cells(in: $0) }
+    private func cells(in view: NSView) -> [ShelfPocketCell] {
+        view.subviews.flatMap { ($0 as? ShelfPocketCell).map { [$0] } ?? cells(in: $0) }
     }
 
     @Test func geometryIsConcentricAndExact() {
-        #expect(Layout.menuCellRadius == Layout.menuCornerRadius - Layout.menuPadding)
+        // The mouth of the pocket is tighter than its bottom, and its front covers the foot of every file
+        #expect(Layout.menuPocketTopRadius < Layout.menuPocketBottomRadius)
+        #expect(Layout.menuCellHeight - Layout.menuCardHeight < Layout.menuPocketFrontHeight)
         let columns = CGFloat(Layout.menuColumns)
-        #expect(columns * Layout.menuCellWidth + (columns - 1) * Layout.menuGap + 2 * Layout.menuPadding == Layout.menuWidth)
+        #expect(columns * Layout.menuCellWidth + (columns - 1) * Layout.menuColumnGap + 2 * Layout.menuPadding == Layout.menuWidth)
     }
 
     @Test func menuNeverOverflowsAndShowsAtMostSixShelves() {
@@ -42,15 +44,15 @@ struct StatusBarMenuTests {
     }
 
     @Test func detailDoesNotRepeatTheName() {
-        #expect(!ShelfPebbleCell.meta(for: shelf(items: 3)).contains("3"))
-        #expect(ShelfPebbleCell.meta(for: shelf(items: 3, name: "Camille")).hasPrefix("3 · "))
-        #expect(ShelfPebbleCell.meta(for: shelf(items: 1, age: 5)) == "à l'instant")
+        #expect(!ShelfPocketCell.meta(for: shelf(items: 3)).contains("3"))
+        #expect(ShelfPocketCell.meta(for: shelf(items: 3, name: "Camille")).hasPrefix("3 · "))
+        #expect(ShelfPocketCell.meta(for: shelf(items: 1, age: 5)) == "à l'instant")
     }
 
     @Test func crossForgetsAndPhotoOpens() throws {
         var opened = 0, forgotten = 0
-        let cell = ShelfPebbleCell(shelf: shelf(items: 1), onOpen: { opened += 1 }, onForget: { forgotten += 1 })
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 96, height: 120), styleMask: .borderless, backing: .buffered, defer: true)
+        let cell = ShelfPocketCell(shelf: shelf(items: 1), onOpen: { opened += 1 }, onForget: { forgotten += 1 })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 84, height: 106), styleMask: .borderless, backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.contentView = cell
         cell.layoutSubtreeIfNeeded()
@@ -63,7 +65,7 @@ struct StatusBarMenuTests {
             cell.mouseUp(with: try event(.leftMouseUp, up))
         }
         cell.mouseEntered(with: try #require(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)))
-        let cross = NSPoint(x: 77, y: 101), photo = NSPoint(x: 30, y: 60)
+        let cross = NSPoint(x: 75, y: 95), photo = NSPoint(x: 30, y: 60)
 
         try click(photo, photo)
         #expect(opened == 1 && forgotten == 0)

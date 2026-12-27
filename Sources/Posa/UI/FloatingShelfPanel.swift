@@ -1,7 +1,8 @@
 import AppKit
 import Foundation
 
-/// The floating shelf ("Le Galet"): a 4:5 glass pebble with its pile, a handle on top, a close button and an actions chip.
+/// The floating shelf ("La poche"): a glass pocket with the files sticking out of it (`PocketPileView`), an actions chip and a close button.
+/// Opened, the front of the pocket grows into the detail view.
 ///
 /// Fluidity architecture (120 Hz ProMotion, 0.0 % idle CPU):
 /// - Fixed-size transparent canvas (`hasShadow = false`) with GPU-cached `CGPath` shadows on each frosted piece:
@@ -277,7 +278,8 @@ public final class FloatingShelfPanel: NSPanel {
         let target = anchor ?? NSEvent.mouseLocation
         var card = NSRect(
             x: target.x - cardSize.width / 2,
-            y: target.y - cardSize.height / 2,
+            // Closed, the mouth of the pocket comes under the pointer: a drop lands on glass, not on the empty space above
+            y: target.y - cardSize.height + (cardSize == restingCardSize ? Tokens.Layout.pocketMouth : cardSize.height / 2),
             width: cardSize.width,
             height: cardSize.height
         )
@@ -296,12 +298,14 @@ private final class FloatingShelfContainerView: NSView {
     private var shelf: Shelf
     private(set) var isDetailExpanded = false
     private var selectedIndex: Int = 0
-    private var isPillExpanded = false
 
     private var isDismissing = false
     private var isDropTargetHighlighted = false
 
     private let sceneView = NSView()
+    private let pocketBehind = NSView()
+    private let pocketBack = PocketGlassView()
+    private let pile = PocketPileView()
     private let squareShadowHost = SoftShadowHostView()
     private let squareCard: FrostedSquareCardView
     private var quickActionDroplets: [QuickActionDropletView] = []
@@ -323,7 +327,10 @@ private final class FloatingShelfContainerView: NSView {
     var onDragOutEnded: (([ShelfItem], NSDragOperation, Bool) -> Void)?
     var onDroppedAtEdge: ((DockEdge) -> Void)?
     var menuProvider: (([ShelfItem]) -> NSMenu?)? {
-        didSet { squareCard.menuProvider = menuProvider }
+        didSet {
+            squareCard.menuProvider = menuProvider
+            pile.menuProvider = { [weak self] in self.flatMap { $0.menuProvider?($0.shelf.items) } }
+        }
     }
 
     /// What a menu or shortcut applies to: the selection in the detail view, everything in the pile.
@@ -425,7 +432,14 @@ private final class FloatingShelfContainerView: NSView {
         sceneView.layer?.masksToBounds = false
         addSubview(sceneView)
 
-        // Wrap the frosted pebble in a GPU shadow host (precomputed shadowPath = 120 fps zero lag)
+        pocketBehind.wantsLayer = true
+        pocketBehind.layer?.masksToBounds = false
+        pocketBack.setCorners(top: Tokens.Layout.pocketBackRadius, bottom: Tokens.Layout.pocketBackRadius)
+        pocketBehind.addSubview(pocketBack)
+        pocketBehind.addSubview(pile)
+        sceneView.addSubview(pocketBehind)
+
+        // Wrap the front of the pocket in a GPU shadow host (precomputed shadowPath = 120 fps zero lag)
         squareShadowHost.addHostedView(squareCard)
 
         sceneView.addSubview(squareShadowHost)
@@ -502,6 +516,18 @@ private final class FloatingShelfContainerView: NSView {
             self?.spring.animate("dragLift", to: hovering ? 1.0 : 0.0)
             if hovering { self?.offerInstantActions() }
         }
+        pocketBack.applyGlass(color: shelf.color, isLit: false)
+        squareCard.onGlassChanged = { [weak self] in self?.pocketBack.applyGlass(color: $0, isLit: $1) }
+        pile.onBeginStackDrag = { [weak self] event in self?.squareCard.beginDraggingAll(with: event) }
+        pile.onSingleClick = { [weak self] in
+            guard let self else { return }
+            self.window?.makeKey()
+            self.setDetailExpanded(true)
+        }
+        pile.onDoubleClick = { [weak self] in
+            self?.selectedIndex = 0
+            self?.onOpenIndex?(0)
+        }
         squareCard.onToggleQuickActions = { [weak self] in
             self?.toggleQuickActions()
         }
@@ -577,39 +603,51 @@ private final class FloatingShelfContainerView: NSView {
             sceneView.layer?.transform = centeredLayerTransform(bounds: sceneView.bounds, scale: s, tx: 0, ty: ty)
         }
 
-        // 2. Liquid Glass Pebble <-> Detail Gallery smooth interpolation
+        // 2. The front of the pocket grows into the detail view, while its back and the files fade away
         applyScreenShift()
-        let sqW = lerp(Tokens.Layout.floatingWidth, spring.value(for: "detailW"), detail)
-        let sqH = lerp(Tokens.Layout.floatingHeight, spring.value(for: "detailH"), detail)
-        let sqRadius = lerp(Tokens.Layout.floatingCornerRadius, Tokens.Layout.detailCornerRadius, detail)
-
-        let squareTopY = bounds.height - Self.cardTopInset
-        let squareRect = NSRect(
-            x: (bounds.width - sqW) / 2,
-            y: squareTopY - sqH,
-            width: sqW,
-            height: sqH
-        )
+        typealias Layout = Tokens.Layout
+        let pocket = pocketRect
+        let top = lerp(pocket.maxY - Layout.pocketFrontTop, pocket.maxY, detail)
+        let bottom = lerp(pocket.minY, pocket.maxY - spring.value(for: "detailH"), detail)
+        let width = lerp(pocket.width, spring.value(for: "detailW"), detail)
+        let squareRect = NSRect(x: pocket.midX - width / 2, y: bottom, width: width, height: top - bottom)
+        let topRadius = lerp(Layout.pocketMouthRadius, Layout.detailCornerRadius, detail).rounded()
+        let bottomRadius = lerp(Layout.floatingCornerRadius, Layout.detailCornerRadius, detail).rounded()
 
         squareShadowHost.frame = squareRect
         squareShadowHost.updateShadow(
-            cornerRadius: sqRadius,
-            continuous: true,
-            dark: effectiveAppearance.isDark,
-            opacity: 0.24,
-            radius: 18,
-            yOffset: -8
+            top: topRadius, bottom: bottomRadius, dark: effectiveAppearance.isDark, opacity: 0.24, radius: 18, yOffset: -8
         )
-        squareCard.applyContinuousGeometry(cornerRadius: sqRadius, detailProgress: detail, cardWidth: sqW)
+        squareCard.setCorners(top: topRadius, bottom: bottomRadius)
+        squareCard.applyContinuousGeometry(detailProgress: detail, cardWidth: width)
 
-        // Tactile drag-hover lift (1.0 -> 1.035) around pebble center without touching anchorPoint
+        pocketBehind.layer?.transform = CATransform3DIdentity
+        pocketBehind.frame = pocket
+        pile.frame = pocketBehind.bounds
+        // Only the strip above the front shows, the rest would be blurred for nothing
+        pocketBack.frame = NSRect(
+            x: 0, y: pocket.height - Layout.pocketBackTop - Layout.pocketBackHeight, width: pocket.width, height: Layout.pocketBackHeight
+        )
+        pocketBehind.alphaValue = max(0, 1 - detail * 4)
+        pocketBehind.isHidden = pocketBehind.alphaValue <= 0.01
+
+        // Tactile drag-hover lift (1.0 -> 1.035) of the whole pocket around its center, without touching anchorPoint
         let liftScale = 1.0 + 0.035 * dragLift
-        squareShadowHost.layer?.transform = centeredLayerTransform(bounds: squareShadowHost.bounds, scale: liftScale)
+        pocketBehind.layer?.transform = centeredLayerTransform(bounds: pocketBehind.bounds, scale: liftScale)
+        squareShadowHost.layer?.transform = centeredLayerTransform(
+            bounds: squareShadowHost.bounds, scale: liftScale, ty: (squareRect.midY - pocket.midY) * (liftScale - 1)
+        )
 
         // 3. Curved Glass Droplets (Instant Actions during drag, or Quick Actions when toggled)
         let instantP = max(0, min(1, spring.value(for: "instant")))
         layoutInstantTargets(progress: instantP, below: squareRect)
         layoutQuickActionDroplets(progress: pillP * (1.0 - instantP), below: squareRect)
+    }
+
+    /// Whole footprint of the closed shelf, files included.
+    private var pocketRect: NSRect {
+        let size = FloatingShelfPanel.restingCardSize
+        return NSRect(x: (bounds.width - size.width) / 2, y: bounds.height - Self.cardTopInset - size.height, width: size.width, height: size.height)
     }
 
     private func layoutQuickActionDroplets(progress: CGFloat, below card: NSRect) {
@@ -685,13 +723,13 @@ private final class FloatingShelfContainerView: NSView {
         if squareShadowHost.frame.contains(local) {
             return super.hitTest(point)
         }
-        return nil
+        return isDetailExpanded ? nil : pile.hitTest(pocketBehind.convert(local, from: self))
     }
 
     private func isInsideMagneticHalo(_ sender: any NSDraggingInfo) -> Bool {
         let local = convert(sender.draggingLocation, from: nil)
         let halo = Tokens.Layout.magneticDropHalo
-        return squareShadowHost.frame.insetBy(dx: -halo, dy: -halo).contains(local)
+        return (isDetailExpanded ? squareShadowHost.frame : pocketRect).insetBy(dx: -halo, dy: -halo).contains(local)
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
@@ -744,6 +782,8 @@ private final class FloatingShelfContainerView: NSView {
 
     func update(with newShelf: Shelf) {
         self.shelf = newShelf
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        pile.update(items: shelf.items, scale: scale, falling: window?.isVisible == true && !isDetailExpanded)
         if selectedIndex >= shelf.items.count {
             selectedIndex = max(0, shelf.items.count - 1)
         }
@@ -760,11 +800,6 @@ private final class FloatingShelfContainerView: NSView {
         if isDetailExpanded && layoutChanged {
             spring.animate("detailW", to: detailLayout.cardSize.width)
             spring.animate("detailH", to: detailLayout.cardSize.height)
-        }
-        if shelf.isEmpty, isPillExpanded {
-            isPillExpanded = false
-            squareCard.setQuickActionsOpen(false)
-            spring.animate("pillExpand", to: 0.0)
         }
         animateScreenShift()
         let hasItems = !shelf.isEmpty
@@ -884,46 +919,30 @@ private final class SoftShadowHostView: NSView {
         hostedView?.frame = bounds
     }
 
-    func updateShadow(
-        cornerRadius: CGFloat,
-        continuous: Bool,
-        dark: Bool,
-        opacity: Float,
-        radius: CGFloat,
-        yOffset: CGFloat
-    ) {
+    func updateShadow(top: CGFloat, bottom: CGFloat, dark: Bool, opacity: Float, radius: CGFloat, yOffset: CGFloat) {
         guard let layer else { return }
         layer.shadowOpacity = dark ? min(0.55, opacity * 2.1) : opacity
         layer.shadowRadius = dark ? radius * 1.15 : radius
         layer.shadowOffset = CGSize(width: 0, height: yOffset)
-        let path = NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius)
-        layer.shadowPath = path.cgPathCompat
-        _ = continuous
+        layer.shadowPath = PocketShape.path(in: bounds, top: top, bottom: bottom)
     }
 }
 
-// MARK: - Frosted Square Card (Empty / Centered Stack / Detail Grid)
+// MARK: - Front of the pocket (label and buttons), which opens into the detail grid
 
 @MainActor
-private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource {
+private final class FrostedSquareCardView: PocketGlassView, NSDraggingSource {
     private var shelf: Shelf
     private var isDetailExpanded = false
     private var selectedIndex = 0
     private var isDragHighlighted = false
 
-    private let washLayer = CALayer()
-    private let topHighlightLayer = CALayer()
-    private let bottomHighlightLayer = CALayer()
-    private let tintLayer = CALayer()
-    private let grabberLayer = CALayer()
     private let integratedCloseButton = CircleGlyphButton(symbolName: "xmark", tooltip: "Fermer l'étagère (Échap · ⌥-clic pour vider)", pointSize: 9, circleSide: Tokens.Layout.closeButtonSize)
     private var cardHoverArea: NSTrackingArea?
     private var isCardHovered = false
     private var detailProgress: CGFloat = 0
-    private let emptyContainer = EmptyGlassRingView()
 
     private let stackContainer = NSView()
-    private let stackPreviewView = PebbleDepthStackView()
     private let countLabel = NSTextField(labelWithString: "")
     private let sizeLabel = NSTextField(labelWithString: "")
     private let lipActionButton = CircleGlyphButton(symbolName: "ellipsis", tooltip: "Actions rapides", pointSize: 11.5, circleSide: Tokens.Layout.lipActionChipSize)
@@ -949,7 +968,7 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
     var docksOnDoubleClick = true
     var snapsToEdges = false
     var message: String? { didSet { updateLabels() } }
-    var emptyHint: String? { didSet { emptyContainer.customHint = emptyHint } }
+    var emptyHint: String? { didSet { updateLabels() } }
     var menuProvider: (([ShelfItem]) -> NSMenu?)?
     var onOpenIndex: ((Int) -> Void)?
     var onToggleList: (() -> Void)?
@@ -973,26 +992,12 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
     var onDockRequested: (() -> Void)?
     var onDragHoverChanged: ((Bool) -> Void)?
     var onToggleQuickActions: (() -> Void)?
+    var onGlassChanged: ((ShelfColor?, Bool) -> Void)?
+    private var labelsEnd: NSLayoutConstraint?
 
     init(shelf: Shelf) {
         self.shelf = shelf
         super.init(frame: .zero)
-
-        material = Tokens.Material.surfaceGlass
-        blendingMode = .behindWindow
-        state = .active
-        wantsLayer = true
-        layer?.cornerRadius = Tokens.Layout.floatingCornerRadius
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        layer?.borderWidth = 1.0
-
-        layer?.insertSublayer(washLayer, at: 0)
-        layer?.insertSublayer(tintLayer, at: 1)
-        layer?.addSublayer(topHighlightLayer)
-        layer?.addSublayer(bottomHighlightLayer)
-        grabberLayer.cornerRadius = Tokens.Layout.grabberHeight / 2
-        layer?.addSublayer(grabberLayer)
 
         registerForDraggedTypes(PasteboardIngester.supportedPasteboardTypes)
         buildHierarchy()
@@ -1017,31 +1022,6 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
 
     override func layout() {
         super.layout()
-        let inset = layer?.cornerRadius ?? Tokens.Layout.floatingCornerRadius
-        let sheenWidth = max(0, bounds.width - inset * 1.25)
-        washLayer.frame = bounds
-        tintLayer.frame = bounds
-        topHighlightLayer.frame = CGRect(
-            x: (bounds.width - sheenWidth) / 2,
-            y: bounds.height - 1.5,
-            width: sheenWidth,
-            height: 1.0
-        )
-        bottomHighlightLayer.frame = CGRect(
-            x: (bounds.width - sheenWidth) / 2,
-            y: 0.75,
-            width: sheenWidth,
-            height: 0.75
-        )
-        // Centered frosted drag-handle pill inside the top 28 pt handle bar (hidden in detail view where header is active)
-        let grabW = Tokens.Layout.grabberWidth
-        let grabH = Tokens.Layout.grabberHeight
-        grabberLayer.frame = CGRect(
-            x: (bounds.width - grabW) / 2,
-            y: bounds.height - Tokens.Layout.closeButtonCenter - grabH / 2,
-            width: grabW,
-            height: grabH
-        )
         placeCloseButton()
         window?.invalidateCursorRects(for: self)
     }
@@ -1050,13 +1030,8 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
         super.resetCursorRects()
         // Clear visual cursor feedback: open hand on top handle bar & bottom lip -> moves the shelf case!
         if !isDetailExpanded {
-            let topBar = NSRect(x: 0, y: bounds.height - Tokens.Layout.handleBarHeight, width: max(0, integratedCloseButton.frame.minX), height: Tokens.Layout.handleBarHeight)
-            addCursorRect(topBar, cursor: .openHand)
-            if !shelf.isEmpty {
-                let chipLeft = lipActionButton.frame.minX
-                let bottomLip = NSRect(x: 0, y: 0, width: max(0, chipLeft), height: Tokens.Layout.pebbleLipHeight + 4)
-                addCursorRect(bottomLip, cursor: .openHand)
-            }
+            let right = shelf.isEmpty ? integratedCloseButton.frame.minX : lipActionButton.frame.minX
+            addCursorRect(NSRect(x: 0, y: 0, width: max(0, right), height: bounds.height), cursor: .openHand)
         } else {
             let headerRect = NSRect(
                 x: backToStackButton.frame.maxX + 4,
@@ -1096,7 +1071,7 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
             return integratedCloseButton
         }
         guard let hit = super.hitTest(point) else { return nil }
-        if hit === stackPreviewView || hit is NSButton || hit === layoutButton || hit === lipActionButton || hit === integratedCloseButton || hit.isDescendant(of: scrollView) {
+        if hit is NSButton || hit === layoutButton || hit === lipActionButton || hit === integratedCloseButton || hit.isDescendant(of: scrollView) {
             return hit
         }
         return self
@@ -1144,12 +1119,10 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
     }
 
     /// The pile cross-fades quickly into the tiles, which then fly from the pile to their own spot.
-    func applyContinuousGeometry(cornerRadius: CGFloat, detailProgress p: CGFloat, cardWidth: CGFloat) {
-        layer?.cornerRadius = cornerRadius
-        // Before the guard: a shelf emptied from its open view must get its handle back
+    func applyContinuousGeometry(detailProgress p: CGFloat, cardWidth: CGFloat) {
+        // Before the guard: a shelf emptied from its open view must get its close button back
         detailProgress = p
         placeCloseButton()
-        grabberLayer.opacity = Float(max(0, 1.0 - p * 4.0))
         guard !shelf.isEmpty else { return }
 
         // A fully faded view must be hidden: alpha 0 alone would still catch clicks
@@ -1173,13 +1146,13 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
         }
     }
 
-    /// Always in the top right corner, in the pile as in the open view: it slides onto the header line of the latter.
+    /// At the end of the pocket's line, it slides onto the header line of the open view.
     private func placeCloseButton() {
-        let side = Tokens.Layout.closeButtonHitSize
-        let header = Tokens.Layout.detailPadding + Tokens.Layout.detailHeaderHeight / 2
-        let edge = Tokens.Layout.detailPadding + Tokens.Layout.closeButtonSize / 2
-        let rest = Tokens.Layout.closeButtonCenter
-        let x = rest + (edge - rest) * detailProgress, y = rest + (header - rest) * detailProgress
+        typealias Layout = Tokens.Layout
+        let side = Layout.closeButtonHitSize, p = detailProgress
+        let headerX = Layout.detailPadding + Layout.closeButtonSize / 2, headerY = Layout.detailPadding + Layout.detailHeaderHeight / 2
+        let x = Layout.pocketButtonInset + (headerX - Layout.pocketButtonInset) * p
+        let y = Layout.pocketFrontHeight / 2 + (headerY - Layout.pocketFrontHeight / 2) * p
         integratedCloseButton.frame = NSRect(x: bounds.width - x - side / 2, y: bounds.height - y - side / 2, width: side, height: side)
     }
 
@@ -1187,7 +1160,6 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
         guard !shelf.isEmpty else { return }
         stackContainer.isHidden = isDetailExpanded
         detailContainer.isHidden = !isDetailExpanded
-        grabberLayer.opacity = isDetailExpanded ? 0 : 1
         stackContainer.alphaValue = isDetailExpanded ? 0 : 1
         detailContainer.alphaValue = isDetailExpanded ? 1 : 0
         window?.invalidateCursorRects(for: self)
@@ -1197,73 +1169,16 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
         applyAppearance()
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
-    }
-
     private func applyAppearance() {
-        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        emptyContainer.setHighlighted(isDragHighlighted)
-
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            tintLayer.backgroundColor = shelf.color.map { Tokens.shelfTint($0).withAlphaComponent(Tokens.Layout.shelfTintOpacity).cgColor }
-            if reduceTransparency {
-                state = .inactive
-                layer?.backgroundColor = Tokens.Color.surfaceReducedTransparency.cgColor
-                washLayer.opacity = 0
-                topHighlightLayer.opacity = 0
-                bottomHighlightLayer.opacity = 0
-            } else {
-                state = .active
-                layer?.backgroundColor = NSColor.clear.cgColor
-                washLayer.opacity = 1
-                washLayer.backgroundColor = Tokens.Color.glassWash.cgColor
-                topHighlightLayer.opacity = 1
-                topHighlightLayer.backgroundColor = Tokens.Color.glassTopHighlight.cgColor
-                bottomHighlightLayer.opacity = 1
-                bottomHighlightLayer.backgroundColor = Tokens.Color.glassBottomCatchlight.cgColor
-            }
-
-            grabberLayer.backgroundColor = (isCardHovered ? Tokens.Color.grabberPillHover : Tokens.Color.grabberPill).cgColor
-            integratedCloseButton.alphaValue = isCardHovered ? 1.0 : 0.7
-
-            if isDragHighlighted {
-                layer?.borderWidth = 1.75
-                layer?.borderColor = Tokens.Color.accentActive.cgColor
-            } else if let color = shelf.color {
-                layer?.borderWidth = 1.75
-                layer?.borderColor = Tokens.shelfTint(color).cgColor
-            } else {
-                layer?.borderWidth = 1.0
-                layer?.borderColor = Tokens.Color.borderGlass.cgColor
-            }
-        }
+        applyGlass(color: shelf.color, isLit: isDragHighlighted)
+        onGlassChanged?(shelf.color, isDragHighlighted)
+        integratedCloseButton.alphaValue = isCardHovered ? 1.0 : 0.7
+        updateLabels()
     }
 
     private func buildHierarchy() {
-        emptyContainer.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(emptyContainer)
-
         stackContainer.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stackContainer)
-
-        stackPreviewView.translatesAutoresizingMaskIntoConstraints = false
-        stackPreviewView.onBeginStackDrag = { [weak self] event in
-            guard let self else { return }
-            self.beginDragging(self.shelf.items, with: event)
-        }
-        stackPreviewView.onSingleClick = { [weak self] in
-            guard let self else { return }
-            self.window?.makeKey()
-            if self.shelf.items.count > 1 {
-                self.onToggleDetail?(true)
-            }
-        }
-        stackPreviewView.onDoubleClick = { [weak self] in
-            self?.onOpenIndex?(0)
-        }
-        stackContainer.addSubview(stackPreviewView)
 
         countLabel.font = Tokens.Typography.textCount
         countLabel.textColor = Tokens.Color.inkPrimary
@@ -1282,7 +1197,7 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
         stackContainer.addSubview(sizeLabel)
 
         lipActionButton.translatesAutoresizingMaskIntoConstraints = false
-        lipActionButton.setRestingTintAccent(true)
+        lipActionButton.setActiveHighlight(true)
         lipActionButton.onAction = { [weak self] in self?.onToggleQuickActions?() }
         stackContainer.addSubview(lipActionButton)
 
@@ -1319,36 +1234,33 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
         integratedCloseButton.onAction = { [weak self] in self?.onCloseRequested?() }
         addSubview(integratedCloseButton)
 
-        let pad = Tokens.Layout.floatingPadding
+        let pad = Tokens.Layout.pocketLabelInset
         let detailPad = Tokens.Layout.detailPadding
-        let handleH = Tokens.Layout.handleBarHeight
+        let labels = NSLayoutGuide()
+        stackContainer.addLayoutGuide(labels)
+        let labelsEnd = labels.trailingAnchor.constraint(equalTo: stackContainer.trailingAnchor)
+        self.labelsEnd = labelsEnd
 
         NSLayoutConstraint.activate([
-            emptyContainer.topAnchor.constraint(equalTo: topAnchor, constant: handleH),
-            emptyContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
-            emptyContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
-            emptyContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -pad),
-
             stackContainer.topAnchor.constraint(equalTo: topAnchor),
             stackContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             stackContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
             stackContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            stackPreviewView.topAnchor.constraint(equalTo: stackContainer.topAnchor, constant: handleH),
-            stackPreviewView.leadingAnchor.constraint(equalTo: stackContainer.leadingAnchor, constant: pad),
-            stackPreviewView.trailingAnchor.constraint(equalTo: stackContainer.trailingAnchor, constant: -pad),
-            stackPreviewView.bottomAnchor.constraint(equalTo: stackContainer.bottomAnchor, constant: -(Tokens.Layout.pebbleLipHeight + 4)),
+            countLabel.bottomAnchor.constraint(equalTo: stackContainer.centerYAnchor),
+            countLabel.leadingAnchor.constraint(equalTo: stackContainer.leadingAnchor, constant: pad),
+            labels.leadingAnchor.constraint(equalTo: countLabel.leadingAnchor),
+            countLabel.trailingAnchor.constraint(lessThanOrEqualTo: labels.trailingAnchor),
+            labelsEnd,
 
-            countLabel.topAnchor.constraint(equalTo: stackPreviewView.bottomAnchor, constant: 6),
-            countLabel.leadingAnchor.constraint(equalTo: stackContainer.leadingAnchor, constant: pad + 5),
-            countLabel.trailingAnchor.constraint(lessThanOrEqualTo: lipActionButton.leadingAnchor),
-
-            sizeLabel.topAnchor.constraint(equalTo: countLabel.bottomAnchor, constant: 1),
+            sizeLabel.topAnchor.constraint(equalTo: stackContainer.centerYAnchor, constant: 2),
             sizeLabel.leadingAnchor.constraint(equalTo: countLabel.leadingAnchor),
-            sizeLabel.trailingAnchor.constraint(lessThanOrEqualTo: lipActionButton.leadingAnchor),
+            sizeLabel.trailingAnchor.constraint(lessThanOrEqualTo: labels.trailingAnchor),
 
-            lipActionButton.trailingAnchor.constraint(equalTo: stackContainer.trailingAnchor, constant: -pad),
-            lipActionButton.centerYAnchor.constraint(equalTo: stackContainer.bottomAnchor, constant: -(Tokens.Layout.pebbleLipHeight / 2) - 2),
+            lipActionButton.centerXAnchor.constraint(
+                equalTo: stackContainer.trailingAnchor, constant: -Tokens.Layout.pocketButtonInset - Tokens.Layout.closeButtonHitSize
+            ),
+            lipActionButton.centerYAnchor.constraint(equalTo: stackContainer.centerYAnchor),
             lipActionButton.widthAnchor.constraint(equalToConstant: Tokens.Layout.closeButtonHitSize),
             lipActionButton.heightAnchor.constraint(equalToConstant: Tokens.Layout.closeButtonHitSize),
 
@@ -1378,10 +1290,6 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
         ])
     }
 
-    func setQuickActionsOpen(_ open: Bool) {
-        lipActionButton.setActiveHighlight(open)
-    }
-
     func prepareForDetailTransition(with newShelf: Shelf, isDetailExpanded: Bool, selectedIndex: Int) {
         self.shelf = newShelf
         self.isDetailExpanded = isDetailExpanded
@@ -1400,10 +1308,8 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
         self.selectedIndex = selectedIndex
 
         let isEmpty = shelf.isEmpty
-        emptyContainer.isHidden = !isEmpty
-        emptyContainer.alphaValue = isEmpty ? 1 : 0
-        stackContainer.isHidden = isEmpty || isDetailExpanded
-        stackContainer.alphaValue = (isEmpty || isDetailExpanded) ? 0 : 1
+        stackContainer.isHidden = isDetailExpanded
+        stackContainer.alphaValue = isDetailExpanded ? 0 : 1
         detailContainer.isHidden = isEmpty || !isDetailExpanded
         detailContainer.alphaValue = (isEmpty || !isDetailExpanded) ? 0 : 1
 
@@ -1411,18 +1317,21 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
     }
 
     private func populateContent() {
-        guard !shelf.isEmpty else { return }
-
         updateLabels()
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-        stackPreviewView.update(items: shelf.items, scale: scale)
-
+        guard !shelf.isEmpty else { return }
         rebuildDetailTiles()
     }
 
     private func updateLabels() {
-        emptyContainer.customHint = message ?? emptyHint
-        guard !shelf.isEmpty else { return }
+        lipActionButton.isHidden = shelf.isEmpty
+        // The name stops before the buttons, whether there are one or two of them
+        labelsEnd?.constant = -(Tokens.Layout.pocketButtonInset + Tokens.Layout.closeButtonHitSize * (shelf.isEmpty ? 0.5 : 1.5))
+        guard !shelf.isEmpty else {
+            countLabel.stringValue = emptyHint ?? (isDragHighlighted ? "Relâche ici" : "Déposer ici")
+            sizeLabel.stringValue = message ?? (emptyHint == nil ? "Glisse, ça tombe dedans" : "Relâche pour lancer")
+            sizeLabel.textColor = message == nil ? Tokens.Color.inkSecondary : Tokens.Color.accentActive
+            return
+        }
         countLabel.stringValue = shelf.shortTitle
         // Two columns only: the arrow alone leaves room for the count and the close button
         backToStackButton.title = ShelfDetailLayout(count: shelf.items.count, list: showsList).cardSize.width < 200 ? "" : " Pile"
@@ -1526,6 +1435,8 @@ private final class FrostedSquareCardView: NSVisualEffectView, NSDraggingSource 
     }
 
     // MARK: - Drag Out (copies, unless the user ticked "Déplacer")
+
+    func beginDraggingAll(with event: NSEvent) { beginDragging(shelf.items, with: event) }
 
     private func beginDragging(_ items: [ShelfItem], with event: NSEvent) {
         guard !items.isEmpty else { return }
@@ -1716,339 +1627,6 @@ private final class QuickActionDropletView: NSView {
 }
 
 // MARK: - Subviews
-
-/// Smooth concentric optical glass ring (`24 pt` radius) + minimalist `+` glyph for the empty pebble.
-@MainActor
-private final class EmptyGlassRingView: NSView {
-    private let plusView = NSImageView()
-    private let hintLabel = NSTextField(labelWithString: "Déposer ici")
-    private var isHighlighted = false
-    var customHint: String? { didSet { updateHint() } }
-
-    private func updateHint() {
-        let text = customHint ?? (isHighlighted ? "Relâcher" : "Déposer ici")
-        hintLabel.stringValue = text
-        plusView.isHidden = customHint != nil
-    }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = Tokens.Layout.emptyRingCornerRadius
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        layer?.borderWidth = 1.0
-
-        plusView.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
-        plusView.translatesAutoresizingMaskIntoConstraints = false
-
-        hintLabel.font = Tokens.Typography.textEmptyHint
-        hintLabel.textColor = Tokens.Color.inkEmptyHint
-        hintLabel.alignment = .center
-        hintLabel.maximumNumberOfLines = 2
-        hintLabel.cell?.wraps = true
-        hintLabel.lineBreakMode = .byWordWrapping
-        hintLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let centerStack = NSStackView(views: [plusView, hintLabel])
-        centerStack.orientation = .vertical
-        centerStack.alignment = .centerX
-        centerStack.spacing = 6
-        centerStack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(centerStack)
-
-        NSLayoutConstraint.activate([
-            centerStack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            centerStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            centerStack.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -16)
-        ])
-        applyColors()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) not supported")
-    }
-
-    func setHighlighted(_ highlighted: Bool) {
-        isHighlighted = highlighted
-        updateHint()
-        applyColors()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyColors()
-    }
-
-    private func applyColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.borderColor = isHighlighted
-                ? Tokens.Color.accentActive.withAlphaComponent(0.65).cgColor
-                : Tokens.Color.emptyRingStroke.cgColor
-            layer?.backgroundColor = isHighlighted
-                ? Tokens.Color.accentActiveSurface.cgColor
-                : Tokens.Color.emptyRingFill.cgColor
-            let ink = isHighlighted ? Tokens.Color.accentActive : Tokens.Color.inkEmptyHint
-            plusView.contentTintColor = ink
-            hintLabel.textColor = ink
-        }
-    }
-}
-
-/// Full-bleed Liquid Glass Z-depth stack: front preview (`24 pt` concentric corners) with up to 2 rear cards peeking from the top.
-@MainActor
-private final class PebbleDepthStackView: NSView {
-    private let rearCard2 = NSView()
-    private let rearCard1 = NSView()
-    private let frontShadowHost = NSView()
-    private let frontClip = NSView()
-    private let frontImageLayer = CALayer()
-    private let frontIconView = NSImageView()
-    private let frontBadgeLabel = NSTextField(labelWithString: "")
-
-    private var itemCount = 0
-    private var currentFrontItem: ShelfItem?
-    private var trackingArea: NSTrackingArea?
-    private var mouseDownPoint: NSPoint?
-    private var didStartDrag = false
-    private lazy var hoverSpring = ViewSpringDriver(hostView: self)
-
-    var onBeginStackDrag: ((NSEvent) -> Void)?
-    var onSingleClick: (() -> Void)?
-    var onDoubleClick: (() -> Void)?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.masksToBounds = false
-        toolTip = "Glisse pour tout sortir · Clique pour voir chaque élément"
-
-        rearCard2.wantsLayer = true
-        rearCard2.layer?.cornerRadius = Tokens.Layout.stackRearSecondaryRadius
-        rearCard2.layer?.cornerCurve = .continuous
-        rearCard2.layer?.borderWidth = 0.75
-        rearCard2.layer?.masksToBounds = true
-        addSubview(rearCard2)
-
-        rearCard1.wantsLayer = true
-        rearCard1.layer?.cornerRadius = Tokens.Layout.stackRearPrimaryRadius
-        rearCard1.layer?.cornerCurve = .continuous
-        rearCard1.layer?.borderWidth = 0.75
-        rearCard1.layer?.masksToBounds = true
-        addSubview(rearCard1)
-
-        frontShadowHost.wantsLayer = true
-        frontShadowHost.layer?.masksToBounds = false
-        frontShadowHost.layer?.shadowColor = NSColor.black.cgColor
-        frontShadowHost.layer?.shadowRadius = 10
-        frontShadowHost.layer?.shadowOffset = CGSize(width: 0, height: -4)
-        addSubview(frontShadowHost)
-
-        frontClip.wantsLayer = true
-        frontClip.layer?.cornerRadius = Tokens.Layout.frontPreviewRadius
-        frontClip.layer?.cornerCurve = .continuous
-        frontClip.layer?.masksToBounds = true
-        frontClip.layer?.borderWidth = 0.75
-        frontShadowHost.addSubview(frontClip)
-
-        frontIconView.imageScaling = .scaleProportionallyUpOrDown
-        frontIconView.imageAlignment = .alignCenter
-        frontClip.addSubview(frontIconView)
-
-        frontBadgeLabel.font = Tokens.Typography.rounded(ofSize: 8.5, weight: .semibold)
-        frontBadgeLabel.textColor = .white
-        frontBadgeLabel.backgroundColor = NSColor(white: 0.08, alpha: 0.68)
-        frontBadgeLabel.drawsBackground = true
-        frontBadgeLabel.wantsLayer = true
-        frontBadgeLabel.layer?.cornerRadius = 4.5
-        frontBadgeLabel.layer?.cornerCurve = .continuous
-        frontBadgeLabel.layer?.masksToBounds = true
-        frontBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        frontClip.addSubview(frontBadgeLabel)
-
-        NSLayoutConstraint.activate([
-            frontBadgeLabel.leadingAnchor.constraint(equalTo: frontClip.leadingAnchor, constant: 8),
-            frontBadgeLabel.bottomAnchor.constraint(equalTo: frontClip.bottomAnchor, constant: -8)
-        ])
-
-        hoverSpring.register("lift", initial: 0, stiffness: 320, damping: 26, epsilon: 0.002)
-        hoverSpring.onFrame = { [weak self] in self?.applyHoverTransforms() }
-        applyColors()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) not supported")
-    }
-
-    func update(items: [ShelfItem], scale: CGFloat) {
-        itemCount = items.count
-        rearCard2.isHidden = itemCount < 3
-        rearCard1.isHidden = itemCount < 2
-
-        guard let front = items.first else {
-            currentFrontItem = nil
-            frontImageLayer.contents = nil
-            frontIconView.image = nil
-            return
-        }
-        currentFrontItem = front
-        frontImageLayer.contents = nil
-        frontImageLayer.removeFromSuperlayer()
-        frontIconView.isHidden = false
-        frontBadgeLabel.isHidden = front.isImageFile
-        if !front.isImageFile {
-            frontBadgeLabel.stringValue = " \(String(front.fileExtensionLabel.prefix(7))) "
-        }
-
-        layoutCards()
-        applyColors()
-
-        let requestSize = CGSize(width: max(bounds.width, 138), height: max(bounds.height, 124))
-        ThumbnailLoader.shared.loadThumbnail(for: front, pointSize: requestSize, scale: scale) { [weak self] image, isPreview in
-            guard let self, self.currentFrontItem?.id == front.id else { return }
-            if isPreview {
-                self.showFrontPreview(image, isPhoto: front.isImageFile)
-            } else {
-                self.frontIconView.image = image
-            }
-        }
-    }
-
-    private func showFrontPreview(_ image: NSImage, isPhoto: Bool) {
-        guard let picture = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        frontIconView.isHidden = true
-        // The page speaks for itself, and the line below names its type
-        frontBadgeLabel.isHidden = true
-        if frontImageLayer.superlayer == nil {
-            frontClip.layer?.insertSublayer(frontImageLayer, at: 0)
-        }
-        frontImageLayer.contents = picture
-        frontImageLayer.masksToBounds = true
-        if isPhoto {
-            frontImageLayer.contentsGravity = .resizeAspectFill
-            frontImageLayer.frame = frontClip.bounds
-            frontImageLayer.cornerRadius = 0
-        } else {
-            frontImageLayer.contentsGravity = .resizeAspect
-            frontImageLayer.frame = frontClip.bounds.insetBy(dx: 8, dy: 8)
-            frontImageLayer.cornerRadius = 6
-        }
-        CATransaction.commit()
-    }
-
-    override func layout() {
-        super.layout()
-        layoutCards()
-    }
-
-    private func layoutCards() {
-        let w = bounds.width
-        let h = bounds.height
-        guard w > 0, h > 0 else { return }
-
-        let topReserve: CGFloat = itemCount >= 3 ? 11 : (itemCount == 2 ? 6 : 0)
-        let frontRect = CGRect(x: 0, y: 0, width: w, height: max(20, h - topReserve))
-
-        // Tall enough (>= 2 * cornerRadius) so continuous squircle corners never clamp into pills
-        let inset2 = w * 0.15
-        rearCard2.frame = CGRect(x: inset2, y: frontRect.maxY - 30, width: w - inset2 * 2, height: 41)
-
-        let inset1 = w * 0.075
-        rearCard1.frame = CGRect(x: inset1, y: frontRect.maxY - 39, width: w - inset1 * 2, height: 45)
-
-        frontShadowHost.frame = frontRect
-        frontClip.frame = frontShadowHost.bounds
-        frontIconView.frame = frontClip.bounds.insetBy(dx: 18, dy: 18)
-        if let item = currentFrontItem, frontImageLayer.superlayer != nil {
-            frontImageLayer.frame = item.isImageFile ? frontClip.bounds : frontClip.bounds.insetBy(dx: 8, dy: 8)
-        }
-        let path = NSBezierPath(
-            roundedRect: frontShadowHost.bounds,
-            xRadius: Tokens.Layout.frontPreviewRadius,
-            yRadius: Tokens.Layout.frontPreviewRadius
-        )
-        frontShadowHost.layer?.shadowPath = path.cgPathCompat
-        applyHoverTransforms()
-    }
-
-    private func applyHoverTransforms() {
-        let p = hoverSpring.value(for: "lift")
-        rearCard2.layer?.transform = centeredLayerTransform(bounds: rearCard2.bounds, scale: 1.0, tx: 0, ty: 2 * p)
-        rearCard1.layer?.transform = centeredLayerTransform(bounds: rearCard1.bounds, scale: 1.0, tx: 0, ty: 1 * p)
-        frontShadowHost.layer?.transform = centeredLayerTransform(bounds: frontShadowHost.bounds, scale: 1.0 + 0.015 * p)
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyColors()
-    }
-
-    private func applyColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            rearCard2.layer?.backgroundColor = Tokens.Color.stackRearCardSecondary.cgColor
-            rearCard2.layer?.borderColor = Tokens.Color.borderGlass.cgColor
-
-            rearCard1.layer?.backgroundColor = Tokens.Color.stackRearCardPrimary.cgColor
-            rearCard1.layer?.borderColor = Tokens.Color.stackCardBorder.cgColor
-
-            frontClip.layer?.backgroundColor = Tokens.Color.frontCardSurface.cgColor
-            frontClip.layer?.borderColor = Tokens.Color.stackCardBorder.cgColor
-            frontShadowHost.layer?.shadowOpacity = effectiveAppearance.isDark ? 0.45 : 0.20
-        }
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
-    }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-
-    override func mouseEntered(with event: NSEvent) { hoverSpring.animate("lift", to: 1.0) }
-    override func mouseExited(with event: NSEvent) { hoverSpring.animate("lift", to: 0.0) }
-
-    override func mouseDown(with event: NSEvent) {
-        mouseDownPoint = convert(event.locationInWindow, from: nil)
-        didStartDrag = false
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let start = mouseDownPoint, !didStartDrag else { return }
-        let current = convert(event.locationInWindow, from: nil)
-        if hypot(current.x - start.x, current.y - start.y) >= 5.0 {
-            didStartDrag = true
-            mouseDownPoint = nil
-            onBeginStackDrag?(event)
-        }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        defer {
-            mouseDownPoint = nil
-            didStartDrag = false
-        }
-        guard !didStartDrag, mouseDownPoint != nil else { return }
-        if event.clickCount == 2 {
-            onDoubleClick?()
-        } else {
-            onSingleClick?()
-        }
-    }
-}
 
 @MainActor
 private final class FlippedGridView: NSView {
@@ -2485,7 +2063,7 @@ private final class CircleGlyphButton: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             if isActive {
                 iconView.contentTintColor = .white
-                fillLayer.backgroundColor = Tokens.Color.accentActive.cgColor
+                fillLayer.backgroundColor = Tokens.Color.actionFill.cgColor
             } else if restingTintAccent {
                 iconView.contentTintColor = isHovered && isEnabled ? .white : Tokens.Color.accentActive
                 fillLayer.backgroundColor = (isHovered && isEnabled ? Tokens.Color.accentActive : Tokens.Color.accentActiveSurface).cgColor

@@ -14,7 +14,7 @@
 
 ## Comment ça marche
 
-<img src="docs/geste.webp" alt="On attrape une photo, on secoue la souris, l'étagère arrive. On y pose trois photos, puis on les glisse ensemble dans un message." width="100%">
+<img src="docs/geste.webp" alt="On attrape une photo, on secoue la souris, une poche arrive. On y pose trois photos, puis on les glisse ensemble dans un message." width="100%">
 
 La secousse s'allume dans le guide, au premier lancement. Tu peux aussi faire <kbd>⌥</kbd> <kbd>Espace</kbd>, ou glisser un fichier sur l'icône en haut de l'écran.
 
@@ -22,9 +22,15 @@ Tes fichiers d'origine ne bougent pas : Posa en dépose une copie, sauf si tu ch
 
 ## Tes étagères restent à portée
 
-<img src="docs/menu.png" alt="Le menu de Posa, en clair et en sombre, avec les dernières étagères." width="100%">
+<img src="docs/menu.png" alt="Le menu de Posa, en clair et en sombre : les dernières étagères y sont rangées en petites poches." width="100%">
 
 Tu en as fermé une trop vite ? Elle t'attend dans le menu, en haut de l'écran.
+
+## Tout se fait sur place
+
+<img src="docs/actions.png" alt="Le menu d'une étagère : AirDrop, Copier et Aperçu en grand, puis les actions sur les images, la couleur et les options." width="100%">
+
+Clique sur les trois points de l'étagère : envoyer, convertir, renommer, ranger. Pas besoin d'ouvrir une autre app.
 
 ## Et aussi
 

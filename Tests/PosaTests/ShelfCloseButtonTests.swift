@@ -25,7 +25,9 @@ struct ShelfCloseButtonTests {
         view.mouseUp(with: try event(.leftMouseUp))
     }
 
-    @Test func closeStaysInTheCornerInEveryState() async throws {
+    private func isPile(_ view: NSView?) -> Bool { view is PocketPileView }
+
+    @Test func closeStaysReachableInEveryState() async throws {
         _ = NSApplication.shared
         var closed = 0
         let shelf = Shelf(items: (0..<3).map(link))
@@ -36,14 +38,18 @@ struct ShelfCloseButtonTests {
         defer { panel.orderOut(nil) }
         panel.contentView?.layoutSubtreeIfNeeded()
 
-        #expect(isClose(hit(panel, fromRight: 20, fromTop: 20)))
-        #expect(isClose(hit(panel, fromRight: 34, fromTop: 6)))
-        #expect(!isClose(hit(panel, fromRight: 82, fromTop: 20)))
+        // On the pocket, at the end of the line
+        #expect(isClose(hit(panel, fromRight: 26, fromTop: 165)))
+        #expect(isClose(hit(panel, fromRight: 13, fromTop: 152)))
+        #expect(!isClose(hit(panel, fromRight: 58, fromTop: 165)))
 
         // Open view: it used to have no close button at all
-        try click(try #require(hit(panel, fromRight: 82, fromTop: 110)))
+        let files = try #require(hit(panel, fromRight: 98, fromTop: 60))
+        #expect(isPile(files))
+        try click(files)
         try await Task.sleep(for: .seconds(1))
-        let opened = hit(panel, fromRight: 22, fromTop: 24)
+        #expect(!isPile(hit(panel, fromRight: 98, fromTop: 60)))
+        let opened = hit(panel, fromRight: 24, fromTop: 24)
         #expect(isClose(opened))
         try click(try #require(opened))
         #expect(closed == 1)
@@ -51,17 +57,36 @@ struct ShelfCloseButtonTests {
         // Emptied from the open view: it used to be gone for good
         panel.update(with: Shelf(id: shelf.id, items: []))
         try await Task.sleep(for: .seconds(1))
-        try click(try #require(hit(panel, fromRight: 20, fromTop: 20)))
+        try click(try #require(hit(panel, fromRight: 26, fromTop: 165)))
         #expect(closed == 2)
     }
 
-    @Test func geometryClearsTheRoundCorner() {
-        typealias L = Tokens.Layout
-        // Same right edge as the preview, and clear of both the rounded corner and the preview
-        #expect(L.closeButtonCenter - L.closeButtonSize / 2 == L.floatingPadding)
-        #expect(L.closeButtonCenter + L.closeButtonSize / 2 < L.handleBarHeight)
-        let toCorner = (L.floatingCornerRadius - L.closeButtonCenter) * 2.0.squareRoot()
-        #expect(L.floatingCornerRadius - toCorner - L.closeButtonSize / 2 >= 5)
+    /// What is around the files belongs to the apps behind.
+    @Test func onlyGlassAndFilesCatchClicks() throws {
+        _ = NSApplication.shared
+        let panel = FloatingShelfPanel(shelf: Shelf(), anchorPoint: NSPoint(x: 500, y: 500))
+        panel.contentView?.layoutSubtreeIfNeeded()
+        #expect(hit(panel, fromRight: 98, fromTop: 60) == nil)
+        #expect(hit(panel, fromRight: 98, fromTop: 165) != nil)
+        // The pointer that called the shelf is on its mouth, ready to drop
+        #expect(abs(panel.cardFrame.maxY - Tokens.Layout.pocketMouth - 500) <= 1)
+
+        panel.update(with: Shelf(items: [link(0)]))
+        panel.contentView?.layoutSubtreeIfNeeded()
+        #expect(isPile(hit(panel, fromRight: 98, fromTop: 60)))
+        #expect(hit(panel, fromRight: 10, fromTop: 20) == nil)
+    }
+
+    @Test func pileShowsThreeFilesAtMostAndKeepsTheFirstInFront() {
+        for count in 0...3 { #expect(PocketPileView.placements(count: count).count == count) }
+        let pile = PocketPileView(frame: NSRect(x: 0, y: 0, width: Tokens.Layout.floatingWidth, height: Tokens.Layout.floatingHeight))
+        let items = (0..<5).map(link)
+        pile.update(items: items, scale: 2, falling: false)
+        #expect(pile.shownItems.map(\.id) == items.prefix(3).map(\.id))
+        pile.update(items: [items[0]], scale: 2, falling: false)
+        #expect(pile.shownItems.map(\.id) == [items[0].id])
+        pile.update(items: [], scale: 2, falling: false)
+        #expect(pile.shownItems.isEmpty)
     }
 
     @Test func shortTitleDropsOnlyAFileExtension() {
@@ -70,6 +95,6 @@ struct ShelfCloseButtonTests {
         var named = Shelf(items: [file]); named.customName = "v1.2"
         #expect(named.shortTitle == "v1.2")
         #expect(Shelf(items: [link(1)]).shortTitle == "Lien 1")
-        #expect(ShelfPebbleCell.meta(for: Shelf(items: [file], closedAt: Date())) == "PDF · à l'instant")
+        #expect(ShelfPocketCell.meta(for: Shelf(items: [file], closedAt: Date())) == "PDF · à l'instant")
     }
 }

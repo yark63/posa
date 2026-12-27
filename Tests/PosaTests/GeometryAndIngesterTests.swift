@@ -89,13 +89,15 @@ struct GeometryAndIngesterTests {
         }
     }
 
-    @Test("Design tokens maintain exact concentric corners, 4:5 pebble ratio, and circular glass droplets")
+    @Test("Design tokens maintain concentric corners, the pocket's proportions, and circular glass droplets")
     func designTokenRatiosAreExact() {
-        // Floating pebble: outer 32 - padding 8 == inner 24 (empty glass ring & front preview)
-        #expect(Tokens.Layout.floatingCornerRadius - Tokens.Layout.floatingPadding == Tokens.Layout.emptyRingCornerRadius)
-        #expect(Tokens.Layout.floatingCornerRadius - Tokens.Layout.floatingPadding == Tokens.Layout.frontPreviewRadius)
-        // Vertical 4:5 pebble proportions
-        #expect(Tokens.Layout.floatingHeight > Tokens.Layout.floatingWidth)
+        // Pocket: both buttons share one size, and the last one is clear of the rounded corner
+        #expect(Tokens.Layout.lipActionChipSize == Tokens.Layout.closeButtonSize)
+        #expect(Tokens.Layout.pocketButtonInset - Tokens.Layout.closeButtonSize / 2 == 14)
+        // The files reach into the pocket, and its back shows between them and the front
+        #expect(Tokens.Layout.pocketCardTop + Tokens.Layout.pocketCardHeight > Tokens.Layout.pocketFrontTop)
+        #expect(Tokens.Layout.pocketBackTop < Tokens.Layout.pocketFrontTop)
+        #expect(Tokens.Layout.pocketBackTop + Tokens.Layout.pocketBackHeight > Tokens.Layout.pocketFrontTop + Tokens.Layout.pocketMouthRadius)
         // Detail gallery: outer 26 - padding 12 == inner 14
         #expect(Tokens.Layout.detailCornerRadius - Tokens.Layout.detailPadding == Tokens.Layout.tileCornerRadius)
         // Quick Action & Instant Action droplets share exact circular geometry

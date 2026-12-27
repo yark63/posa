@@ -7,6 +7,8 @@ import Foundation
 public final class StatusBarController: NSObject {
     private let statusItem: NSStatusItem
     private let dropOverlayView: StatusBarDropView
+    private let updateBadge = UpdateBadge()
+    private var icon = MenuBarIcon.posa
     private var popoverPanel: StatusBarPopoverPanel?
 
     public var onNewFloatingShelf: (() -> Void)?
@@ -27,6 +29,9 @@ public final class StatusBarController: NSObject {
     public var onForgetRecentShelf: ((UUID) -> Void)?
     public var canUndoProvider: (() -> Bool)?
 
+    private lazy var badgeX = statusItem.button.map { updateBadge.centerXAnchor.constraint(equalTo: $0.centerXAnchor) }
+    private lazy var badgeY = statusItem.button.map { updateBadge.centerYAnchor.constraint(equalTo: $0.centerYAnchor) }
+
     public override init() {
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         self.dropOverlayView = StatusBarDropView(frame: .zero)
@@ -37,8 +42,9 @@ public final class StatusBarController: NSObject {
     private func configureButton() {
         guard let button = statusItem.button else { return }
 
-        setIcon(.posa)
-        button.toolTip = "Posa : glisse des fichiers ici ou clique pour ouvrir"
+        button.addSubview(updateBadge)
+        NSLayoutConstraint.activate([badgeX, badgeY].compactMap { $0 })
+        refresh()
         button.target = self
         button.action = #selector(togglePopover)
         button.sendAction(on: [.leftMouseDown, .rightMouseDown])
@@ -64,7 +70,23 @@ public final class StatusBarController: NSObject {
     }
 
     public func setIcon(_ icon: MenuBarIcon) {
-        statusItem.button?.image = Self.image(for: icon)
+        self.icon = icon
+        refresh()
+    }
+
+    /// Draws the icon again, with its red dot when a version is waiting.
+    public func refresh() {
+        guard let button = statusItem.button else { return }
+        let pending = pendingUpdateProvider?()
+        let plain = Self.image(for: icon)
+        button.image = pending == nil ? plain : plain.map(UpdateBadge.makeRoom(in:))
+        button.toolTip = pending.map { "Posa \($0) est disponible" } ?? "Posa : glisse des fichiers ici ou clique pour ouvrir"
+        updateBadge.isHidden = pending == nil
+        if let size = plain?.size {
+            let center = UpdateBadge.center(on: size)
+            badgeX?.constant = center.x - size.width / 2
+            badgeY?.constant = size.height / 2 - center.y
+        }
     }
 
     static func image(for icon: MenuBarIcon) -> NSImage? {

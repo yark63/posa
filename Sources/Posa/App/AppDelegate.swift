@@ -235,6 +235,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.add(items, near: anchor)
         }
         self.statusBarController = controller
+        updateController?.onChange = { [weak self] in
+            self?.statusBarController?.refresh()
+            self?.preferencesController?.refreshUpdates()
+        }
     }
 
     private func setupHotKeys() {
@@ -625,6 +629,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let updates = updateController.map { updater in
             UpdateSettings(
                 version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+                pendingVersion: { updater.pendingVersion }, lastCheck: { updater.lastCheck },
                 checksDaily: { updater.checksDaily }, setChecksDaily: { updater.checksDaily = $0 }, check: { updater.check() }
             )
         }
@@ -799,9 +804,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             onCopy: { [weak self] in
                 self?.actions.copy(items, shelfID: shelfID)
             },
-            onCopyPaths: { [weak self] in
-                self?.actions.copyPaths(items, shelfID: shelfID)
-            },
             onCopyToFolder: { [weak self] in
                 self?.actions.copyToChosenFolder(items, shelfID: shelfID)
             },
@@ -826,17 +828,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, let current = self.store.shelf(id: shelfID) else { return }
                 if current.isEmpty { self.store.closeShelf(shelfID) } else { self.store.clearShelf(shelfID) }
             },
-            onOpenNativeMenu: { [weak self] view, pt in
-                guard let self, let menu = self.actions.menu(for: shelfID, items: items) else { return }
-                menu.popUp(positioning: nil, at: pt, in: view)
-            },
-            onOpenImagesMenu: { [weak self] view, pt in
-                guard let self, let menu = self.actions.imagesMenu(for: shelfID, items: items) else { return }
-                menu.popUp(positioning: nil, at: pt, in: view)
-            },
             onOpenPreferences: { [weak self] in
                 self?.openPreferences()
-            }
+            },
+            imageEntries: { [weak self] in self?.actions.paletteImages(for: shelfID, items: items) ?? [] },
+            otherEntries: { [weak self] in
+                self?.actions.paletteOthers(for: shelfID, items: items) {
+                    self?.floatingPanels[shelfID].flatMap { panel in
+                        panel.contentView.map { ($0, panel.convertFromScreen(panel.cardFrame)) }
+                    }
+                } ?? []
+            },
+            optionEntries: { [weak self] in self?.actions.paletteOptions(for: shelfID) ?? [] }
         )
         let palette = ShelfActionPalettePanel(
             shelf: shelf,

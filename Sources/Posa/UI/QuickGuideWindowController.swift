@@ -1,6 +1,6 @@
 import AppKit
 
-/// Short guide shown at the first launch and from the menu bar: the three gestures are drawn on the pebble itself.
+/// Short guide shown at the first launch and from the menu bar: the three gestures are drawn on the pocket itself.
 /// Released on close.
 @MainActor
 final class QuickGuideWindowController: NSWindowController, NSWindowDelegate {
@@ -104,12 +104,12 @@ final class QuickGuideWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) { onClose() }
 }
 
-/// Three pebbles on one Cobalt-washed band, each above its verb and its sentence.
+/// Three pockets on one Cobalt-washed band, each above its verb and its sentence.
 @MainActor
 private final class GuideStepsView: NSView {
     private let band = NSView()
 
-    init(steps: [(GuidePebbleView.Scene, String, String)]) {
+    init(steps: [(GuidePocketView.Scene, String, String)]) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         band.wantsLayer = true
@@ -119,7 +119,7 @@ private final class GuideStepsView: NSView {
         addSubview(band)
 
         let columns = NSStackView(views: steps.map { scene, verb, sentence in
-            let pebble = GuidePebbleView(scene: scene)
+            let pocket = GuidePocketView(scene: scene)
             let title = NSTextField(labelWithString: verb)
             title.font = Tokens.Typography.textGuideStep
             title.textColor = Tokens.Color.inkPrimary
@@ -129,11 +129,11 @@ private final class GuideStepsView: NSView {
             text.alignment = .center
             text.preferredMaxLayoutWidth = 164
             text.widthAnchor.constraint(lessThanOrEqualToConstant: 164).isActive = true
-            let column = NSStackView(views: [pebble, title, text])
+            let column = NSStackView(views: [pocket, title, text])
             column.orientation = .vertical
             column.alignment = .centerX
             column.spacing = 4
-            column.setCustomSpacing(20 + 14, after: pebble)
+            column.setCustomSpacing(20 + 14, after: pocket)
             return column
         })
         columns.orientation = .horizontal
@@ -147,7 +147,7 @@ private final class GuideStepsView: NSView {
             band.topAnchor.constraint(equalTo: topAnchor),
             band.leadingAnchor.constraint(equalTo: leadingAnchor),
             band.trailingAnchor.constraint(equalTo: trailingAnchor),
-            band.heightAnchor.constraint(equalToConstant: Tokens.Layout.guidePebbleHeight + 40),
+            band.heightAnchor.constraint(equalToConstant: Tokens.Layout.guidePocketHeight + 40),
             columns.topAnchor.constraint(equalTo: topAnchor, constant: 20),
             columns.leadingAnchor.constraint(equalTo: leadingAnchor),
             columns.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -167,74 +167,56 @@ private final class GuideStepsView: NSView {
     }
 }
 
-/// Still drawing of the pebble during one gesture. Decorative: the sentence below says the same thing.
+/// Still drawing of the pocket during one gesture. Decorative: the sentence below says the same thing.
 @MainActor
-private final class GuidePebbleView: NSView {
+private final class GuidePocketView: NSView {
     enum Scene { case empty, dropping, leaving }
     private typealias Layout = Tokens.Layout
 
     private let scene: Scene
-    private let shell = CALayer()
-    private let ring = CALayer()
-    private let grabber = CALayer()
+    private let back = CAShapeLayer()
+    private let front = CAShapeLayer()
     private let countLine = CALayer()
     private let sizeLine = CALayer()
     private let chip = CALayer()
     private let chipDots = (0..<3).map { _ in CALayer() }
-    private let rearCard2 = CALayer()
-    private let rearCard1 = CALayer()
-    private let photo = CAGradientLayer()
+    /// In the pocket, then in the hand: the front one last.
+    private let resting: [CALayer]
+    private let held: [CALayer]
     private let plus = NSImageView()
-    private let photoIcon = NSImageView()
     private let cursor = NSImageView()
 
     init(scene: Scene) {
         self.scene = scene
+        // One file goes in, the whole pile comes out
+        resting = (0..<(scene == .dropping ? 2 : 0)).map { _ in Self.print() }
+        held = (0..<(scene == .leaving ? 3 : (scene == .dropping ? 1 : 0))).map { _ in Self.print() }
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         layer?.masksToBounds = false
-        widthAnchor.constraint(equalToConstant: Layout.guidePebbleWidth).isActive = true
-        heightAnchor.constraint(equalToConstant: Layout.guidePebbleHeight).isActive = true
+        widthAnchor.constraint(equalToConstant: Layout.guidePocketWidth).isActive = true
+        heightAnchor.constraint(equalToConstant: Layout.guidePocketHeight).isActive = true
 
-        shell.cornerRadius = Layout.guidePebbleRadius
-        ring.cornerRadius = Layout.guidePreviewRadius
-        ring.borderWidth = 1
-        shell.borderWidth = 1
-        grabber.cornerRadius = 1.5
-        photo.cornerRadius = 12
-        photo.startPoint = CGPoint(x: 0, y: 1)
-        photo.endPoint = CGPoint(x: 1, y: 0)
-        for (card, radius) in [(rearCard2, 8.0), (rearCard1, 10.0)] {
-            card.cornerRadius = radius
-            card.borderWidth = 0.75
-        }
-        for item in [shell, photo] as [CALayer] {
-            item.shadowColor = NSColor.black.cgColor
-            item.shadowOffset = CGSize(width: 0, height: -4)
-            item.shadowRadius = 9
-        }
+        front.shadowColor = .black
+        front.shadowOffset = CGSize(width: 0, height: -4)
+        front.shadowRadius = 9
         countLine.cornerRadius = 2
         sizeLine.cornerRadius = 1.5
         chip.cornerRadius = 7
-        chipDots.forEach { $0.cornerRadius = 1; chip.addSublayer($0) }
-        for item in [shell, ring, grabber, countLine, sizeLine, chip, rearCard2, rearCard1, photo] as [CALayer] {
-            item.cornerCurve = .continuous
-            layer?.addSublayer(item)
+        for (index, dot) in chipDots.enumerated() {
+            dot.cornerRadius = 1
+            dot.frame = CGRect(x: 3 + CGFloat(index) * 3, y: 6, width: 2, height: 2)
+            chip.addSublayer(dot)
         }
-        // One file goes in, the whole pile comes out
-        rearCard1.isHidden = scene != .leaving
-        rearCard2.isHidden = scene != .leaving
-        photo.isHidden = scene == .empty
+        for item in [back] + resting + [front, countLine, sizeLine, chip] + held { layer?.addSublayer(item) }
 
-        plus.image = Self.symbol("plus", size: 22)
+        plus.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 18, weight: .medium))
         plus.isHidden = scene != .empty
-        photoIcon.image = Self.symbol("photo", size: 20)
-        photoIcon.contentTintColor = .white
-        photoIcon.isHidden = scene == .empty
+        for item in [countLine, sizeLine, chip] { item.isHidden = scene == .empty }
         cursor.image = NSCursor.arrow.image
         cursor.isHidden = scene == .empty
-        for view in [plus, photoIcon, cursor] { addSubview(view) }
+        for view in [plus, cursor] { addSubview(view) }
 
         setAccessibilityElement(false)
         applyColors()
@@ -243,45 +225,67 @@ private final class GuidePebbleView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    private static func symbol(_ name: String, size: CGFloat) -> NSImage? {
-        NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: size, weight: .medium))
+    /// A small print with its white edge, same Cobalt gradient as the app icon.
+    private static func print() -> CALayer {
+        let size = CGSize(width: Layout.guideCardWidth, height: Layout.guideCardHeight), bounds = CGRect(origin: .zero, size: size)
+        let card = CALayer(), picture = CAGradientLayer(), sun = CALayer()
+        card.bounds = bounds
+        card.shadowColor = .black
+        card.shadowOffset = CGSize(width: 0, height: -2)
+        card.shadowRadius = 4
+        card.shadowPath = CGPath(roundedRect: bounds, cornerWidth: Layout.guideCardRadius, cornerHeight: Layout.guideCardRadius, transform: nil)
+        picture.frame = bounds
+        picture.cornerRadius = Layout.guideCardRadius
+        picture.cornerCurve = .continuous
+        picture.borderWidth = 1.5
+        picture.startPoint = CGPoint(x: 0, y: 1)
+        picture.endPoint = CGPoint(x: 1, y: 0)
+        picture.colors = [Tokens.Color.iconGradientTop.cgColor, Tokens.Color.iconGradientBottom.cgColor]
+        picture.allowsEdgeAntialiasing = true
+        sun.frame = CGRect(x: size.width - 21, y: size.height - 21, width: 10, height: 10)
+        sun.cornerRadius = 5
+        sun.backgroundColor = NSColor(white: 1, alpha: 0.85).cgColor
+        picture.addSublayer(sun)
+        card.addSublayer(picture)
+        return card
     }
 
     override func layout() {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let pad = Layout.guidePebblePadding
-        shell.frame = bounds
-        shell.shadowPath = CGPath(roundedRect: bounds, cornerWidth: Layout.guidePebbleRadius, cornerHeight: Layout.guidePebbleRadius, transform: nil)
-        grabber.frame = CGRect(x: bounds.midX - 11, y: bounds.maxY - 10, width: 22, height: 3)
-        // Same parts as the real pebble: handle, preview, lip with count, size and the Cobalt button
-        let preview = CGRect(x: pad, y: 27, width: bounds.width - pad * 2, height: bounds.height - 27 - 16)
-        ring.frame = preview
-        plus.frame = preview
-        countLine.frame = CGRect(x: 11, y: 15, width: 30, height: 4)
-        sizeLine.frame = CGRect(x: 11, y: 8, width: 20, height: 3)
-        chip.frame = CGRect(x: bounds.width - 24, y: 7, width: 14, height: 14)
-        for (index, dot) in chipDots.enumerated() {
-            dot.frame = CGRect(x: 3 + CGFloat(index) * 3, y: 6, width: 2, height: 2)
+        defer { CATransaction.commit() }
+        func place(_ card: CALayer, _ x: CGFloat, _ y: CGFloat, _ angle: CGFloat) {
+            card.position = CGPoint(x: bounds.midX + x, y: y)
+            card.transform = CATransform3DMakeRotation(-angle * .pi / 180, 0, 0, 1)
         }
+        // Same parts and proportions as the real pocket: back, files, front with name, size and the Cobalt button
+        let face = CGRect(x: 0, y: 0, width: bounds.width, height: Layout.guidePocketFrontHeight)
+        let behind = CGRect(x: 0, y: face.maxY + 11 - 35, width: bounds.width, height: 35)
+        front.path = PocketShape.path(in: face.insetBy(dx: 0.5, dy: 0.5), top: 8, bottom: 16)
+        front.shadowPath = front.path
+        back.path = PocketShape.path(in: behind.insetBy(dx: 0.5, dy: 0.5), top: 10, bottom: 10)
+        plus.frame = face
+        countLine.frame = CGRect(x: 12, y: 24, width: 34, height: 4)
+        sizeLine.frame = CGRect(x: 12, y: 16, width: 22, height: 3)
+        chip.frame = CGRect(x: bounds.width - 26, y: 15, width: 14, height: 14)
 
-        // The card in hand crosses the edge of the pebble: coming in from above, going out below
-        let rest = CGRect(x: bounds.midX - 32, y: preview.midY - 26, width: 64, height: 52)
-        let held: CGRect
+        let hand: CGPoint
         switch scene {
-        case .empty: held = rest
-        case .dropping: held = rest.offsetBy(dx: 40, dy: 14)
-        case .leaving: held = rest.offsetBy(dx: 42, dy: -20)
+        case .empty: return
+        case .dropping:
+            place(resting[0], -26, 54, -12)
+            place(resting[1], -8, 59, -3)
+            place(held[0], 40, 92, 9)
+            hand = CGPoint(x: bounds.midX + 48, y: 84)
+        case .leaving:
+            place(held[0], 46, 58, 14)
+            place(held[1], 14, 60, -11)
+            place(held[2], 30, 66, 3)
+            hand = CGPoint(x: bounds.midX + 38, y: 56)
         }
-        rearCard1.frame = CGRect(x: held.minX + 5, y: held.maxY - 26, width: held.width - 10, height: 31)
-        rearCard2.frame = CGRect(x: held.minX + 11, y: held.maxY - 21, width: held.width - 22, height: 31)
-        photo.frame = held
-        photo.shadowPath = CGPath(roundedRect: photo.bounds, cornerWidth: 12, cornerHeight: 12, transform: nil)
-        photoIcon.frame = held
         let arrow = cursor.image?.size ?? .zero
-        cursor.frame = CGRect(x: held.maxX - 22, y: held.minY - arrow.height + 18, width: arrow.width, height: arrow.height)
-        CATransaction.commit()
+        cursor.frame = CGRect(x: hand.x, y: hand.y - arrow.height, width: arrow.width, height: arrow.height)
     }
 
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyColors() }
@@ -289,26 +293,23 @@ private final class GuidePebbleView: NSView {
     private func applyColors() {
         let isDark = effectiveAppearance.isDark
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            shell.backgroundColor = Tokens.Color.guidePebble.cgColor
-            shell.borderColor = Tokens.Color.borderGlass.cgColor
-            shell.shadowOpacity = isDark ? 0.40 : 0.14
-            photo.shadowOpacity = isDark ? 0.45 : 0.24
-            grabber.backgroundColor = Tokens.Color.grabberPill.cgColor
             // Lit while a file is above it, like the real one
             let isReceiving = scene == .dropping
-            ring.backgroundColor = Tokens.Color.accentActive.withAlphaComponent(isReceiving ? 0.20 : 0.07).cgColor
-            ring.borderColor = Tokens.Color.accentActive.withAlphaComponent(isReceiving ? 0.65 : 0.20).cgColor
+            front.fillColor = Tokens.Color.guidePocket.cgColor
+            front.strokeColor = (isReceiving ? Tokens.Color.accentActive : Tokens.Color.borderGlass).cgColor
+            front.lineWidth = isReceiving ? 1.75 : 1
+            front.shadowOpacity = isDark ? 0.40 : 0.14
+            back.fillColor = Tokens.Color.guidePocketBack.cgColor
+            back.strokeColor = Tokens.Color.borderGlass.cgColor
+            for card in resting + held {
+                card.shadowOpacity = isDark ? 0.45 : 0.24
+                card.sublayers?.first?.borderColor = Tokens.Color.pocketCardEdge.cgColor
+            }
             countLine.backgroundColor = Tokens.Color.grabberPillHover.cgColor
             sizeLine.backgroundColor = Tokens.Color.grabberPill.cgColor
-            chip.backgroundColor = Tokens.Color.accentActive.cgColor
-            chipDots.forEach { $0.backgroundColor = NSColor.white.cgColor }
+            chip.backgroundColor = Tokens.Color.actionFill.cgColor
+            chipDots.forEach { $0.backgroundColor = .white }
             plus.contentTintColor = Tokens.Color.accentActive
-            rearCard2.backgroundColor = Tokens.Color.stackRearCardSecondary.cgColor
-            rearCard2.borderColor = Tokens.Color.borderTile.cgColor
-            rearCard1.backgroundColor = Tokens.Color.stackRearCardPrimary.cgColor
-            rearCard1.borderColor = Tokens.Color.borderTile.cgColor
-            // Same Cobalt gradient as the app icon
-            photo.colors = [Tokens.Color.iconGradientTop.cgColor, Tokens.Color.iconGradientBottom.cgColor]
         }
     }
 }

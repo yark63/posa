@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-/// Liquid Glass Tactile Action Palette ("Option 1 · Palette Tactile") anchored beside a floating pebble.
+/// Menu of a shelf, beside its pocket: three round gestures, then one action per line. The rest is on pages that open in place.
 /// Created on demand and released completely on close (0 MB idle RAM, 0% idle CPU).
 @MainActor
 final class ShelfActionPalettePanel: NSPanel {
@@ -9,7 +9,6 @@ final class ShelfActionPalettePanel: NSPanel {
         var onPerformAction: (FileAction) -> Void
         var onQuickLook: () -> Void
         var onCopy: () -> Void
-        var onCopyPaths: () -> Void
         var onCopyToFolder: () -> Void
         var onPaste: () -> Void
         var onToggleMoveMode: (Bool) -> Void
@@ -17,12 +16,15 @@ final class ShelfActionPalettePanel: NSPanel {
         var onTogglePin: () -> Void
         var onDock: () -> Void
         var onClearOrClose: () -> Void
-        var onOpenNativeMenu: (NSView, NSPoint) -> Void
-        var onOpenImagesMenu: ((NSView, NSPoint) -> Void)?
         var onOpenPreferences: () -> Void
+        /// Content of the pages, built only when they are opened.
+        var imageEntries: () -> [NSMenuItem]
+        var otherEntries: () -> [NSMenuItem]
+        var optionEntries: () -> [NSMenuItem]
     }
 
-    private let paletteWidth: CGFloat = 286
+    private let content: PaletteRootView
+    private var top: CGFloat = 0
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
     private var onDismiss: (() -> Void)?
@@ -36,8 +38,10 @@ final class ShelfActionPalettePanel: NSPanel {
         onDismiss: @escaping () -> Void
     ) {
         self.onDismiss = onDismiss
+        content = PaletteRootView(shelf: shelf, items: items, movesOnDragOut: movesOnDragOut, callbacks: callbacks)
+        let width = Tokens.Layout.paletteWidth
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: paletteWidth, height: 340),
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 340),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -52,19 +56,10 @@ final class ShelfActionPalettePanel: NSPanel {
         hasShadow = true
         isReleasedWhenClosed = false
 
-        let content = PaletteRootView(
-            width: paletteWidth,
-            shelf: shelf,
-            items: items,
-            movesOnDragOut: movesOnDragOut,
-            callbacks: callbacks,
-            dismiss: { [weak self] in self?.dismiss() }
-        )
-        let height = content.fittedHeight
-        content.frame = NSRect(x: 0, y: 0, width: paletteWidth, height: height)
+        content.dismiss = { [weak self] in self?.dismiss() }
+        content.onPageChange = { [weak self] in self?.fitPage() }
         contentView = content
-
-        position(beside: anchorCardRect, size: NSSize(width: paletteWidth, height: height))
+        position(beside: anchorCardRect, size: NSSize(width: width, height: content.fittedHeight))
         installDismissMonitors()
     }
 
@@ -94,7 +89,7 @@ final class ShelfActionPalettePanel: NSPanel {
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { dismiss(); return } // Esc
+        if event.keyCode == 53 { goBackOrDismiss(); return }
         super.keyDown(with: event)
     }
 
@@ -114,7 +109,22 @@ final class ShelfActionPalettePanel: NSPanel {
         }
         let idealY = card.maxY - size.height
         let y = max(visible.minY + 10, min(idealY, visible.maxY - size.height - 10))
+        top = y.rounded() + size.height
         setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: size.width, height: size.height), display: false)
+    }
+
+    /// The top stays where it is, the bottom follows the page.
+    private func fitPage() {
+        let height = content.fittedHeight
+        let visible = (screen ?? .main)?.visibleFrame ?? frame
+        let y = max(visible.minY + 10, min(top - height, visible.maxY - height - 10))
+        setFrame(NSRect(x: frame.minX, y: y.rounded(), width: frame.width, height: height), display: true)
+        invalidateShadow()
+    }
+
+    /// Escape: back to the first page, then out.
+    private func goBackOrDismiss() {
+        if !content.goBack() { dismiss() }
     }
 
     private func installDismissMonitors() {
@@ -124,7 +134,7 @@ final class ShelfActionPalettePanel: NSPanel {
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             guard let self else { return event }
             if event.type == .keyDown, event.keyCode == 53 {
-                self.dismiss()
+                self.goBackOrDismiss()
                 return nil
             }
             if event.type == .leftMouseDown || event.type == .rightMouseDown {
@@ -144,712 +154,249 @@ final class ShelfActionPalettePanel: NSPanel {
     }
 }
 
-// MARK: - Palette Tactile Root View
+// MARK: - Pages
 
 @MainActor
-private final class PaletteRootView: NSVisualEffectView {
-    private let washLayer = CALayer()
-    private let topHighlight = CALayer()
-    private let mainStack = NSStackView()
-    private(set) var fittedHeight: CGFloat = 340
+final class PaletteRootView: PocketGlassView {
+    private typealias Layout = Tokens.Layout
+    private typealias Page = (title: String, views: () -> [NSView])
 
-    init(
-        width: CGFloat,
-        shelf: Shelf,
-        items: [ShelfItem],
-        movesOnDragOut: Bool,
-        callbacks: ShelfActionPalettePanel.Callbacks,
-        dismiss: @escaping () -> Void
-    ) {
-        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 340))
-        material = Tokens.Material.surfaceGlass
-        blendingMode = .behindWindow
-        state = .active
-        wantsLayer = true
-        layer?.cornerRadius = 24
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        layer?.borderWidth = 1.0
-        layer?.insertSublayer(washLayer, at: 0)
-        layer?.addSublayer(topHighlight)
+    private let shelf: Shelf
+    private let items: [ShelfItem]
+    // Kept up to date: the page is redrawn when the user comes back to it
+    private var color: ShelfColor?
+    private var movesOnDragOut: Bool
+    private let callbacks: ShelfActionPalettePanel.Callbacks
+    private let stack = NSStackView()
+    private var pages: [Page] = []
+    private(set) var fittedHeight: CGFloat = 0
+    var dismiss: () -> Void = {}
+    var onPageChange: () -> Void = {}
 
-        let pad: CGFloat = 12
-        let innerW = width - pad * 2
-        let hasItems = !items.isEmpty
-        let hasImages = items.compactMap(\.fileURL).contains(where: FileActionRunner.isImage)
+    init(shelf: Shelf, items: [ShelfItem], movesOnDragOut: Bool, callbacks: ShelfActionPalettePanel.Callbacks) {
+        self.shelf = shelf
+        self.items = items
+        self.movesOnDragOut = movesOnDragOut
+        color = shelf.color
+        self.callbacks = callbacks
+        super.init(frame: NSRect(x: 0, y: 0, width: Layout.paletteWidth, height: 340))
+        setCorners(top: Layout.menuCornerRadius, bottom: Layout.menuCornerRadius)
+        applyGlass(color: nil, isLit: false)
 
-        mainStack.orientation = .vertical
-        mainStack.alignment = .leading
-        mainStack.spacing = 9
-        mainStack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(mainStack)
-
-        // 1. Header: title/size + Copie | Déplacer segmented toggle
-        let headerRow = NSView()
-        headerRow.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.heightAnchor.constraint(equalToConstant: 32).isActive = true
-
-        let titleLabel = NSTextField(labelWithString: hasItems ? shelf.displayTitle : "Étagère vide")
-        titleLabel.font = Tokens.Typography.rounded(ofSize: 13, weight: .semibold)
-        titleLabel.textColor = Tokens.Color.inkPrimary
-        titleLabel.lineBreakMode = .byTruncatingMiddle
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let subText: String
-        if !hasItems {
-            subText = "Prête au dépôt"
-        } else {
-            let sizeStr = shelf.totalBytes > 0 ? shelf.formattedSize : shelf.formattedCount
-            subText = sizeStr
-        }
-        let subLabel = NSTextField(labelWithString: subText)
-        subLabel.font = Tokens.Typography.textMeta
-        subLabel.textColor = Tokens.Color.inkSecondary
-        subLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let modeToggle = SegmentedModePill(isMove: movesOnDragOut) { isMove in
-            callbacks.onToggleMoveMode(isMove)
-        }
-        modeToggle.translatesAutoresizingMaskIntoConstraints = false
-
-        headerRow.addSubview(titleLabel)
-        headerRow.addSubview(subLabel)
-        headerRow.addSubview(modeToggle)
-        NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: headerRow.topAnchor),
-            titleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor, constant: 2),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: modeToggle.leadingAnchor, constant: -8),
-            subLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 1),
-            subLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            modeToggle.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
-            modeToggle.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor)
-        ])
-        addRow(headerRow, width: innerW)
-
-        // 2. 2x2 Tactile Action Tiles
-        if hasItems {
-            let t1 = GlassActionTile(symbol: "airplayaudio", fallbackSymbol: "square.and.arrow.up", title: "AirDrop", subtitle: "Envoyer vite", primary: true) {
-                dismiss(); callbacks.onPerformAction(.airDrop)
-            }
-            let t2 = GlassActionTile(symbol: "doc.zipper", fallbackSymbol: "archivebox", title: "Archive ZIP", subtitle: "1 fichier", primary: false) {
-                dismiss(); callbacks.onPerformAction(.zip)
-            }
-            let t3: GlassActionTile
-            let t4: GlassActionTile
-            if hasImages {
-                t3 = GlassActionTile(symbol: "doc.richtext", fallbackSymbol: "doc", title: "Créer PDF", subtitle: "Pages", primary: false) {
-                    dismiss(); callbacks.onPerformAction(.makePDF)
-                }
-                t4 = GlassActionTile(symbol: "photo.badge.arrow.down", fallbackSymbol: "photo", title: "JPEG", subtitle: "Convertir", primary: false) {
-                    dismiss(); callbacks.onPerformAction(.convert(.jpeg))
-                }
-            } else {
-                t3 = GlassActionTile(symbol: "folder.badge.plus", fallbackSymbol: "folder", title: "Copier vers", subtitle: "Choisir dossier", primary: false) {
-                    dismiss(); callbacks.onCopyToFolder()
-                }
-                t4 = GlassActionTile(symbol: "link", fallbackSymbol: "doc.on.doc", title: "Chemins", subtitle: "Copier liens", primary: false) {
-                    dismiss(); callbacks.onCopyPaths()
-                }
-            }
-            addRow(twoColRow(t1, t2), width: innerW)
-            addRow(twoColRow(t3, t4), width: innerW)
-
-            // 3. 3-Column Pill Strip (Aperçu · Copier · Texte/Chemin)
-            let p1 = GlassPillChip(symbol: "eye", title: "Aperçu") { dismiss(); callbacks.onQuickLook() }
-            let p2 = GlassPillChip(symbol: "doc.on.doc", title: "Copier") { dismiss(); callbacks.onCopy() }
-            let p3 = hasImages
-                ? GlassPillChip(symbol: "text.viewfinder", title: "Texte") { dismiss(); callbacks.onPerformAction(.extractText) }
-                : GlassPillChip(symbol: "doc.on.clipboard", title: "Coller") { dismiss(); callbacks.onPaste() }
-            addRow(threeColRow(p1, p2, p3), width: innerW)
-        } else {
-            let t1 = GlassActionTile(symbol: "doc.on.clipboard", fallbackSymbol: "doc", title: "Presse-papiers", subtitle: "Coller ici", primary: true) {
-                dismiss(); callbacks.onPaste()
-            }
-            let t2 = GlassActionTile(symbol: "gearshape", fallbackSymbol: "slider.horizontal.3", title: "Réglages", subtitle: "Préférences", primary: false) {
-                dismiss(); callbacks.onOpenPreferences()
-            }
-            addRow(twoColRow(t1, t2), width: innerW)
-        }
-
-        // 4. Grouped Quick List Card
-        var listItems: [GlassListRow] = []
-        if hasItems {
-            listItems.append(GlassListRow(symbol: "folder.badge.plus", title: "Copier vers un dossier…") {
-                dismiss(); callbacks.onCopyToFolder()
-            })
-            if hasImages, let openImages = callbacks.onOpenImagesMenu {
-                let row = GlassListRow(symbol: "photo.on.rectangle", title: "Images (convertir, taille…)") { }
-                row.onClickWithView = { v in openImages(v, NSPoint(x: v.bounds.maxX - 4, y: v.bounds.midY)) }
-                listItems.append(row)
-            }
-        }
-        let moreRow = GlassListRow(symbol: "slider.horizontal.3", title: hasItems ? "Ouvrir avec · Renommer · Plus" : "Toutes les options…") { }
-        moreRow.onClickWithView = { v in callbacks.onOpenNativeMenu(v, NSPoint(x: v.bounds.maxX - 4, y: v.bounds.midY)) }
-        listItems.append(moreRow)
-        addRow(GlassGroupBox(rows: listItems), width: innerW)
-
-        // 5. Visual 8-Dot Color Bar
-        let colorBar = ShelfColorDotBar(selected: shelf.color) { color in
-            callbacks.onSetColor(color)
-        }
-        addRow(colorBar, width: innerW)
-
-        // 6. 3-Column Footer
-        let pinBtn = GlassFooterButton(
-            symbol: shelf.isPinned ? "pin.fill" : "pin",
-            title: shelf.isPinned ? "Épinglée" : "Épingler",
-            accented: shelf.isPinned,
-            destructive: false
-        ) { dismiss(); callbacks.onTogglePin() }
-        let dockBtn = GlassFooterButton(symbol: "sidebar.right", title: "Bord", accented: false, destructive: false) {
-            dismiss(); callbacks.onDock()
-        }
-        let clearBtn = GlassFooterButton(
-            symbol: hasItems ? "trash" : "xmark",
-            title: hasItems ? "Vider" : "Fermer",
-            accented: false,
-            destructive: true
-        ) { dismiss(); callbacks.onClearOrClose() }
-        addRow(threeColRow(pinBtn, dockBtn, clearBtn), width: innerW)
-
-        NSLayoutConstraint.activate([
-            mainStack.topAnchor.constraint(equalTo: topAnchor, constant: pad),
-            mainStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
-            mainStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad)
-        ])
-
-        layoutSubtreeIfNeeded()
-        fittedHeight = ceil(mainStack.fittingSize.height) + pad * 2
-        applyAppearance()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-
-    private func addRow(_ view: NSView, width: CGFloat) {
-        mainStack.addArrangedSubview(view)
-        view.widthAnchor.constraint(equalToConstant: width).isActive = true
-    }
-
-    private func twoColRow(_ a: NSView, _ b: NSView) -> NSView {
-        let s = NSStackView(views: [a, b])
-        s.orientation = .horizontal
-        s.distribution = .fillEqually
-        s.spacing = 7
-        return s
-    }
-
-    private func threeColRow(_ a: NSView, _ b: NSView, _ c: NSView) -> NSView {
-        let s = NSStackView(views: [a, b, c])
-        s.orientation = .horizontal
-        s.distribution = .fillEqually
-        s.spacing = 5
-        return s
-    }
-
-    override func layout() {
-        super.layout()
-        washLayer.frame = bounds
-        let sheenW = max(0, bounds.width - 36)
-        topHighlight.frame = CGRect(x: (bounds.width - sheenW) / 2, y: bounds.height - 1.5, width: sheenW, height: 1.0)
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
-    }
-
-    private func applyAppearance() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            washLayer.backgroundColor = Tokens.Color.glassWash.cgColor
-            topHighlight.backgroundColor = Tokens.Color.glassTopHighlight.cgColor
-            layer?.borderColor = Tokens.Color.borderGlass.cgColor
-        }
-    }
-}
-
-// MARK: - Shared Liquid Glass Popover Primitives (also reused by Top Menu Bar Popover)
-
-@MainActor
-final class GlassActionTile: NSView {
-    private let primary: Bool
-    private let iconBadge = NSView()
-    private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let subLabel = NSTextField(labelWithString: "")
-    private var isHovered = false
-    private var area: NSTrackingArea?
-    private let onClick: () -> Void
-
-    init(symbol: String, fallbackSymbol: String, title: String, subtitle: String, primary: Bool, onClick: @escaping () -> Void) {
-        self.primary = primary
-        self.onClick = onClick
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layer?.cornerRadius = 14
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = 1.0
-        heightAnchor.constraint(equalToConstant: 46).isActive = true
-
-        iconBadge.wantsLayer = true
-        iconBadge.layer?.cornerRadius = 14
-        iconBadge.layer?.cornerCurve = .circular
-        iconBadge.translatesAutoresizingMaskIntoConstraints = false
-
-        let img = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-            ?? NSImage(systemSymbolName: fallbackSymbol, accessibilityDescription: title)
-        iconView.image = img?.withSymbolConfiguration(.init(pointSize: 12.5, weight: .semibold))
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconBadge.addSubview(iconView)
-
-        titleLabel.stringValue = title
-        titleLabel.font = Tokens.Typography.rounded(ofSize: 11.5, weight: .semibold)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        subLabel.stringValue = subtitle
-        subLabel.font = Tokens.Typography.rounded(ofSize: 9.5, weight: .regular)
-        subLabel.lineBreakMode = .byTruncatingTail
-        subLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(iconBadge)
-        addSubview(titleLabel)
-        addSubview(subLabel)
-
-        NSLayoutConstraint.activate([
-            iconBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
-            iconBadge.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconBadge.widthAnchor.constraint(equalToConstant: 28),
-            iconBadge.heightAnchor.constraint(equalToConstant: 28),
-
-            iconView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
-            iconView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
-
-            titleLabel.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 8),
-            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            titleLabel.bottomAnchor.constraint(equalTo: centerYAnchor, constant: 0.5),
-
-            subLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            subLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
-            subLabel.topAnchor.constraint(equalTo: centerYAnchor, constant: 1)
-        ])
-        setAccessibilityElement(true)
-        setAccessibilityRole(.button)
-        setAccessibilityLabel(title)
-        applyColors()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
-        let a = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(a)
-        area = a
-    }
-    override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }
-    override func mouseExited(with event: NSEvent) { isHovered = false; applyColors() }
-    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseUp(with event: NSEvent) {
-        if bounds.insetBy(dx: -4, dy: -4).contains(convert(event.locationInWindow, from: nil)) { onClick() }
-    }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyColors() }
-
-    private func applyColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            titleLabel.textColor = Tokens.Color.inkPrimary
-            subLabel.textColor = Tokens.Color.inkSecondary
-            if primary {
-                layer?.backgroundColor = Tokens.Color.accentActiveSurface.withAlphaComponent(isHovered ? 0.30 : 0.20).cgColor
-                layer?.borderColor = Tokens.Color.accentActive.withAlphaComponent(isHovered ? 0.55 : 0.32).cgColor
-                iconBadge.layer?.backgroundColor = Tokens.Color.accentActive.cgColor
-                iconView.contentTintColor = .white
-            } else {
-                layer?.backgroundColor = (isHovered ? Tokens.Color.accentActiveSurface : Tokens.Color.glassCardSurface).cgColor
-                layer?.borderColor = (isHovered ? Tokens.Color.accentActive.withAlphaComponent(0.35) : Tokens.Color.glassCardBorder).cgColor
-                iconBadge.layer?.backgroundColor = Tokens.Color.accentActiveSurface.cgColor
-                iconView.contentTintColor = Tokens.Color.accentActive
-            }
-        }
-    }
-}
-
-@MainActor
-final class GlassPillChip: NSView {
-    private let iconView = NSImageView()
-    private let label = NSTextField(labelWithString: "")
-    private var isHovered = false
-    private var area: NSTrackingArea?
-    private let onClick: () -> Void
-
-    init(symbol: String, title: String, onClick: @escaping () -> Void) {
-        self.onClick = onClick
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layer?.cornerRadius = 13
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = 1.0
-        heightAnchor.constraint(equalToConstant: 26).isActive = true
-
-        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
-        label.stringValue = title
-        label.font = Tokens.Typography.rounded(ofSize: 10.5, weight: .semibold)
-        let stack = NSStackView(views: [iconView, label])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 4
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 9),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -9),
-            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-        // Alone, the button wraps its content; in an equal-width row it is wider and the content stays centred
-        let natural = widthAnchor.constraint(equalTo: stack.widthAnchor, constant: 18)
-        natural.priority = .defaultLow
-        natural.isActive = true
-        stack.setHuggingPriority(.defaultHigh, for: .horizontal)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.button)
-        setAccessibilityLabel(title)
-        applyColors()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
-        let a = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(a)
-        area = a
-    }
-    override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }
-    override func mouseExited(with event: NSEvent) { isHovered = false; applyColors() }
-    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseUp(with event: NSEvent) {
-        if bounds.insetBy(dx: -4, dy: -4).contains(convert(event.locationInWindow, from: nil)) { onClick() }
-    }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyColors() }
-
-    private func applyColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = (isHovered ? Tokens.Color.accentActiveSurface : Tokens.Color.glassCardSurface).cgColor
-            layer?.borderColor = (isHovered ? Tokens.Color.accentActive.withAlphaComponent(0.35) : Tokens.Color.glassCardBorder).cgColor
-            let ink = isHovered ? Tokens.Color.accentActive : Tokens.Color.inkPrimary
-            iconView.contentTintColor = ink
-            label.textColor = ink
-        }
-    }
-}
-
-@MainActor
-final class GlassListRow: NSView {
-    private let iconView = NSImageView()
-    private let label = NSTextField(labelWithString: "")
-    private let chevron = NSImageView()
-    private var isHovered = false
-    private var area: NSTrackingArea?
-    private let onClick: () -> Void
-    var onClickWithView: ((NSView) -> Void)?
-
-    init(symbol: String, title: String, subtitle: String? = nil, shortcut: String? = nil, onClick: @escaping () -> Void) {
-        self.onClick = onClick
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layer?.cornerRadius = 10
-        layer?.cornerCurve = .continuous
-        heightAnchor.constraint(equalToConstant: subtitle == nil ? 28 : 36).isActive = true
-
-        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-
-        label.stringValue = title
-        label.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        label.lineBreakMode = .byTruncatingMiddle
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        label.translatesAutoresizingMaskIntoConstraints = false
-
-        chevron.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 9.5, weight: .semibold))
-        chevron.isHidden = shortcut != nil
-        chevron.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(iconView)
-        addSubview(label)
-        addSubview(chevron)
-
-        if let shortcut, !shortcut.isEmpty {
-            let keys = NSTextField(labelWithString: shortcut)
-            keys.font = Tokens.Typography.rounded(ofSize: 11, weight: .regular)
-            keys.textColor = Tokens.Color.inkSecondary
-            keys.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(keys)
-            NSLayoutConstraint.activate([
-                keys.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-                keys.centerYAnchor.constraint(equalTo: centerYAnchor),
-                label.trailingAnchor.constraint(lessThanOrEqualTo: keys.leadingAnchor, constant: -8)
-            ])
-        }
-
-        if let subtitle {
-            let sub = NSTextField(labelWithString: subtitle)
-            sub.font = Tokens.Typography.rounded(ofSize: 10, weight: .regular)
-            sub.textColor = Tokens.Color.inkSecondary
-            sub.lineBreakMode = .byTruncatingTail
-            sub.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(sub)
-            NSLayoutConstraint.activate([
-                label.bottomAnchor.constraint(equalTo: centerYAnchor, constant: 1),
-                sub.leadingAnchor.constraint(equalTo: label.leadingAnchor),
-                sub.trailingAnchor.constraint(lessThanOrEqualTo: chevron.leadingAnchor, constant: -6),
-                sub.topAnchor.constraint(equalTo: centerYAnchor, constant: 1)
-            ])
-        } else {
-            label.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
-        }
-
-        NSLayoutConstraint.activate([
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 16),
-
-            label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: chevron.leadingAnchor, constant: -6),
-
-            chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            chevron.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-        setAccessibilityElement(true)
-        setAccessibilityRole(.button)
-        setAccessibilityLabel(title)
-        applyColors()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
-        let a = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(a)
-        area = a
-    }
-    override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }
-    override func mouseExited(with event: NSEvent) { isHovered = false; applyColors() }
-    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseUp(with event: NSEvent) {
-        guard bounds.insetBy(dx: -4, dy: -4).contains(convert(event.locationInWindow, from: nil)) else { return }
-        if let onClickWithView { onClickWithView(self) } else { onClick() }
-    }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyColors() }
-
-    private func applyColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let active = isHovered
-            layer?.backgroundColor = active ? Tokens.Color.accentActiveSurface.cgColor : NSColor.clear.cgColor
-            let ink = active ? Tokens.Color.accentActive : Tokens.Color.inkPrimary
-            iconView.contentTintColor = active ? Tokens.Color.accentActive : Tokens.Color.inkSecondary
-            label.textColor = ink
-            chevron.contentTintColor = Tokens.Color.inkSecondary
-        }
-    }
-}
-
-@MainActor
-final class GlassGroupBox: NSView {
-    init(rows: [NSView]) {
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layer?.cornerRadius = 14
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = 1.0
-
-        let stack = NSStackView(views: rows)
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 2
+        stack.spacing = 0
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
-        for row in rows { row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
-
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4)
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: Layout.menuPadding),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Layout.palettePadding),
+            stack.widthAnchor.constraint(equalToConstant: Layout.paletteWidth - Layout.palettePadding * 2)
         ])
-        applyColors()
+        showPage()
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyColors() }
+    private func showPage() {
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        var views = pages.last?.views() ?? rootViews()
+        if let page = pages.last {
+            views.insert(MenuTextButton(page.title, symbol: "chevron.left", isBack: true) { [weak self] in _ = self?.goBack() }, at: 0)
+        }
+        for view in views {
+            stack.addArrangedSubview(view)
+            if !(view is MenuTextButton) { view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        }
+        if !pages.isEmpty { stack.setCustomSpacing(8, after: views[0]) }
+        stack.layoutSubtreeIfNeeded()
+        fittedHeight = ceil(stack.fittingSize.height) + Layout.menuPadding + Layout.palettePadding
+        setFrameSize(NSSize(width: Layout.paletteWidth, height: fittedHeight))
+        onPageChange()
+    }
 
-    private func applyColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = Tokens.Color.glassCardSurface.cgColor
-            layer?.borderColor = Tokens.Color.glassCardBorder.cgColor
+    /// Deferred: a row is never removed while it is still handling its own click.
+    private func open(_ title: String, _ views: @escaping () -> [NSView]) {
+        pages.append((title, views))
+        Task { [weak self] in self?.showPage() }
+    }
+
+    func goBack() -> Bool {
+        guard !pages.isEmpty else { return false }
+        pages.removeLast()
+        Task { [weak self] in self?.showPage() }
+        return true
+    }
+
+    /// The menu leaves first, so that a dialog or a share sheet never opens behind it.
+    private func run(_ action: @escaping () -> Void) -> () -> Void {
+        { [weak self] in
+            self?.dismiss()
+            action()
         }
     }
-}
 
-@MainActor
-final class GlassFooterButton: NSView {
-    private let iconView = NSImageView()
-    private let label = NSTextField(labelWithString: "")
-    private let accented: Bool
-    private let destructive: Bool
-    private let plain: Bool
-    private var isHovered = false
-    private var area: NSTrackingArea?
-    private let onClick: () -> Void
+    // MARK: First page
 
-    /// `plain` drops the box: secondary commands stay quiet until the pointer reaches them.
-    init(symbol: String? = nil, title: String, accented: Bool = false, destructive: Bool = false, plain: Bool = false, onClick: @escaping () -> Void) {
-        self.accented = accented
-        self.destructive = destructive
-        self.plain = plain
-        self.onClick = onClick
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layer?.cornerRadius = 10
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = plain ? 0 : 1.0
-        heightAnchor.constraint(equalToConstant: plain ? 24 : 28).isActive = true
-
-        iconView.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: title) }?
-            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
-        iconView.isHidden = symbol == nil
-        label.stringValue = title
-        label.font = Tokens.Typography.rounded(ofSize: 10.5, weight: .semibold)
-        let stack = NSStackView(views: [iconView, label])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 4
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 9),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -9),
-            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-        // Alone, the button wraps its content; in an equal-width row it is wider and the content stays centred
-        let natural = widthAnchor.constraint(equalTo: stack.widthAnchor, constant: 18)
-        natural.priority = .defaultLow
-        natural.isActive = true
-        stack.setHuggingPriority(.defaultHigh, for: .horizontal)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.button)
-        setAccessibilityLabel(title)
-        applyColors()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
-        let a = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(a)
-        area = a
-    }
-    override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }
-    override func mouseExited(with event: NSEvent) { isHovered = false; applyColors() }
-    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseUp(with event: NSEvent) {
-        if bounds.insetBy(dx: -4, dy: -4).contains(convert(event.locationInWindow, from: nil)) { onClick() }
-    }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyColors() }
-
-    private func applyColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let ink: NSColor
-            if destructive {
-                ink = Tokens.Color.destructiveInk
-            } else if accented || isHovered {
-                ink = Tokens.Color.accentActive
-            } else {
-                ink = plain ? Tokens.Color.inkSecondary : Tokens.Color.inkPrimary
+    private func rootViews() -> [NSView] {
+        var views: [NSView] = [heading()]
+        let files = items.compactMap(\.fileURL)
+        if items.isEmpty {
+            views.append(MenuRow("Coller le presse-papiers", symbol: "doc.on.clipboard", onClick: run(callbacks.onPaste)))
+        } else {
+            let round = NSStackView(views: [
+                MenuRoundButton("AirDrop", symbol: "dot.radiowaves.left.and.right", isMain: true, onClick: run { [callbacks] in callbacks.onPerformAction(.airDrop) }),
+                MenuRoundButton("Copier", symbol: "doc.on.doc", onClick: run(callbacks.onCopy)),
+                MenuRoundButton("Aperçu", symbol: "eye", onClick: run(callbacks.onQuickLook))
+            ])
+            round.distribution = .fillEqually
+            round.spacing = 0
+            views += [round, MenuHairline(inset: 8)]
+            if !files.isEmpty {
+                views.append(MenuRow("Copier dans un dossier…", symbol: "folder.badge.plus", onClick: run(callbacks.onCopyToFolder)))
+                views.append(MenuRow("Créer un ZIP", symbol: "archivebox", onClick: run { [callbacks] in callbacks.onPerformAction(.zip) }))
             }
-            iconView.contentTintColor = ink
-            label.textColor = ink
-            let rest = plain ? NSColor.clear : Tokens.Color.glassCardSurface
-            layer?.backgroundColor = (accented || isHovered ? Tokens.Color.accentActiveSurface : rest).cgColor
-            layer?.borderColor = Tokens.Color.glassCardBorder.cgColor
+            if files.contains(where: FileActionRunner.isImage) {
+                views.append(page("Images", symbol: "photo", callbacks.imageEntries))
+            }
+            views.append(page("Autres actions", symbol: "ellipsis.circle", callbacks.otherEntries))
         }
+        views += [
+            MenuHairline(inset: 8),
+            MenuRow("Ranger au bord", symbol: "sidebar.right", onClick: run(callbacks.onDock)),
+            MenuRow(shelf.isPinned ? "Ne plus épingler" : "Épingler", symbol: shelf.isPinned ? "pin.slash" : "pin", onClick: run(callbacks.onTogglePin)),
+            MenuRow("Couleur et options", symbol: "paintpalette", kind: .page) { [weak self] in
+                self?.open("Couleur et options") { self?.optionViews() ?? [] }
+            },
+            MenuHairline(inset: 8)
+        ]
+        views.append(shelf.isEmpty
+            ? MenuRow("Fermer l'étagère", symbol: "xmark", onClick: run(callbacks.onClearOrClose))
+            : MenuRow("Vider l'étagère", symbol: "trash", kind: .destructive, onClick: run(callbacks.onClearOrClose)))
+        return views
+    }
+
+    private func heading() -> NSView {
+        let part = items.count < shelf.items.count && !items.isEmpty
+        let name = MenuControl.label(
+            shelf.isEmpty ? "Étagère vide" : (part ? "\(items.count) sur \(shelf.items.count)" : shelf.shortTitle), Tokens.Typography.rounded(ofSize: 15, weight: .semibold)
+        )
+        name.textColor = Tokens.Color.inkPrimary
+        name.lineBreakMode = .byTruncatingMiddle
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let size = MenuControl.label(shelf.totalBytes > 0 && !part ? shelf.formattedSize : "", Tokens.Typography.rounded(ofSize: 12, weight: .regular, tabular: true))
+        size.textColor = Tokens.Color.inkSecondary
+        let row = NSStackView(views: [name, size, NSView()])
+        row.alignment = .firstBaseline
+        row.spacing = 8
+        row.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 14, right: 8)
+        return row
+    }
+
+    // MARK: Other pages
+
+    private func page(_ title: String, symbol: String, _ entries: @escaping () -> [NSMenuItem]) -> NSView {
+        MenuRow(title, symbol: symbol, kind: .page) { [weak self] in
+            self?.open(title) { self?.rows(for: entries()) ?? [] }
+        }
+    }
+
+    /// Draws ordinary menu items as lines: submenus become pages, checked items keep their mark.
+    private func rows(for entries: [NSMenuItem]) -> [NSView] {
+        entries.map { entry in
+            if entry.isSeparatorItem { return MenuHairline(inset: 8) }
+            if entry.isSectionHeader || (entry.submenu == nil && entry.action == nil) { return Self.caption(entry.title) }
+            let image = entry.image?.withSymbolConfiguration(.init(pointSize: 14, weight: .regular)) ?? entry.image
+            if let submenu = entry.submenu {
+                return MenuRow(entry.title, image: image, kind: .page, isEnabled: entry.isEnabled) { [weak self] in
+                    self?.open(entry.title) {
+                        (submenu as? LazyMenu)?.menuNeedsUpdate(submenu)
+                        return self?.rows(for: submenu.items) ?? []
+                    }
+                }
+            }
+            return MenuRow(
+                entry.title, image: image, kind: entry.state == .on ? .checked : .plain, isEnabled: entry.isEnabled,
+                onClick: run { (entry as? ActionMenuItem)?.run() }
+            )
+        }
+    }
+
+    private func optionViews() -> [NSView] {
+        let colors = ColorDotBar(selected: color) { [weak self] in
+            self?.color = $0
+            self?.callbacks.onSetColor($0)
+        }
+        let mode = MenuModePicker(isMove: movesOnDragOut) { [weak self] in
+            self?.movesOnDragOut = $0
+            self?.callbacks.onToggleMoveMode($0)
+        }
+        return [Self.caption("Couleur"), colors, Self.caption("Quand un fichier sort"), mode, MenuHairline(inset: 8)]
+            + rows(for: callbacks.optionEntries())
+            + [MenuRow("Réglages de Posa…", symbol: "gearshape", onClick: run(callbacks.onOpenPreferences))]
+    }
+
+    private static func caption(_ text: String) -> NSView {
+        let label = MenuControl.label(text, .systemFont(ofSize: 12))
+        label.textColor = Tokens.Color.inkSecondary
+        let row = NSStackView(views: [label])
+        row.edgeInsets = NSEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
+        return row
     }
 }
 
+/// Copier | Déplacer, half the width each.
 @MainActor
-private final class SegmentedModePill: NSView {
+private final class MenuModePicker: NSView {
+    private static let margin: CGFloat = 8
+    private let track = CALayer()
     private var isMove: Bool
-    private let copyBtn = NSButton(title: "Copie", target: nil, action: nil)
-    private let moveBtn = NSButton(title: "Déplacer", target: nil, action: nil)
+    private let buttons = ["Copier", "Déplacer"].map { NSButton(title: $0, target: nil, action: nil) }
     private let onToggle: (Bool) -> Void
 
     init(isMove: Bool, onToggle: @escaping (Bool) -> Void) {
         self.isMove = isMove
         self.onToggle = onToggle
         super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.cornerRadius = 11
-        layer?.cornerCurve = .continuous
-
-        for (idx, btn) in [copyBtn, moveBtn].enumerated() {
-            btn.isBordered = false
-            btn.wantsLayer = true
-            btn.layer?.cornerRadius = 9
-            btn.layer?.cornerCurve = .continuous
-            btn.font = Tokens.Typography.rounded(ofSize: 10, weight: .semibold)
-            btn.tag = idx
-            btn.target = self
-            btn.action = #selector(picked(_:))
-            btn.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(btn)
+        track.cornerRadius = 12
+        track.cornerCurve = .continuous
+        layer?.addSublayer(track)
+        for (index, button) in buttons.enumerated() {
+            button.isBordered = false
+            button.wantsLayer = true
+            button.layer?.cornerRadius = 9
+            button.layer?.cornerCurve = .continuous
+            button.tag = index
+            button.target = self
+            button.action = #selector(picked(_:))
         }
+        let stack = NSStackView(views: buttons)
+        stack.distribution = .fillEqually
+        stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 22),
-            copyBtn.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
-            copyBtn.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            copyBtn.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-            copyBtn.widthAnchor.constraint(equalToConstant: 46),
-
-            moveBtn.leadingAnchor.constraint(equalTo: copyBtn.trailingAnchor, constant: 2),
-            moveBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-            moveBtn.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            moveBtn.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-            moveBtn.widthAnchor.constraint(equalToConstant: 56)
+            heightAnchor.constraint(equalToConstant: 38),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3 + Self.margin),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3 - Self.margin)
         ])
+        buttons.forEach { $0.heightAnchor.constraint(equalTo: stack.heightAnchor).isActive = true }
         applyColors()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    override func layout() {
+        super.layout()
+        track.frame = bounds.insetBy(dx: Self.margin, dy: 0)
+    }
+
     @objc private func picked(_ sender: NSButton) {
-        let next = sender.tag == 1
-        guard next != isMove else { return }
-        isMove = next
+        guard (sender.tag == 1) != isMove else { return }
+        isMove.toggle()
         applyColors()
         onToggle(isMove)
     }
@@ -857,26 +404,22 @@ private final class SegmentedModePill: NSView {
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyColors() }
 
     private func applyColors() {
-        let isMoveMode = isMove
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = Tokens.Color.iconButtonHover.cgColor
-            applyButtonStyle(copyBtn, active: !isMoveMode)
-            applyButtonStyle(moveBtn, active: isMoveMode)
+            track.backgroundColor = Tokens.Color.iconButtonHover.cgColor
+            for button in buttons {
+                let isOn = (button.tag == 1) == isMove
+                button.layer?.backgroundColor = (isOn ? Tokens.Color.actionFill : .clear).cgColor
+                button.attributedTitle = NSAttributedString(string: button.title, attributes: [
+                    .font: NSFont.systemFont(ofSize: 12.5, weight: .medium), .foregroundColor: isOn ? NSColor.white : Tokens.Color.inkPrimary
+                ])
+                button.setAccessibilityValue(isOn ? "choisi" : nil)
+            }
         }
-    }
-
-    private func applyButtonStyle(_ btn: NSButton, active: Bool) {
-        btn.layer?.backgroundColor = active ? Tokens.Color.accentActive.cgColor : NSColor.clear.cgColor
-        let color = active ? NSColor.white : Tokens.Color.inkSecondary
-        btn.attributedTitle = NSAttributedString(
-            string: btn.title,
-            attributes: [.font: Tokens.Typography.rounded(ofSize: 10, weight: .semibold), .foregroundColor: color]
-        )
     }
 }
 
 @MainActor
-private final class ShelfColorDotBar: NSView {
+private final class ColorDotBar: NSView {
     private var selected: ShelfColor?
     private var buttons: [(ShelfColor?, NSButton)] = []
     private let onPick: (ShelfColor?) -> Void
@@ -887,42 +430,34 @@ private final class ShelfColorDotBar: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.cornerRadius = 12
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = 1.0
-        heightAnchor.constraint(equalToConstant: 30).isActive = true
-
-        let label = NSTextField(labelWithString: "Couleur")
-        label.font = Tokens.Typography.rounded(ofSize: 10, weight: .semibold)
-        label.textColor = Tokens.Color.inkSecondary
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
+        heightAnchor.constraint(equalToConstant: 34).isActive = true
 
         let dots = NSStackView()
         dots.orientation = .horizontal
         dots.alignment = .centerY
-        dots.spacing = 5
+        dots.distribution = .equalSpacing
+        dots.spacing = 4 // smallest gap: nine dots fit the width
         dots.translatesAutoresizingMaskIntoConstraints = false
         addSubview(dots)
 
         let choices: [ShelfColor?] = [nil] + ShelfColor.allCases
         for (idx, color) in choices.enumerated() {
-            let btn = ColorDotButton(frame: NSRect(x: 0, y: 0, width: 16, height: 16))
+            let btn = ColorDotButton(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
             btn.title = ""
             btn.isBordered = false
             btn.wantsLayer = true
-            btn.layer?.cornerRadius = 8
+            btn.layer?.cornerRadius = 11
             btn.layer?.cornerCurve = .circular
             btn.tag = idx
             btn.target = self
             btn.action = #selector(picked(_:))
             btn.toolTip = color?.label ?? "Aucune couleur"
             btn.translatesAutoresizingMaskIntoConstraints = false
-            btn.widthAnchor.constraint(equalToConstant: 16).isActive = true
-            btn.heightAnchor.constraint(equalToConstant: 16).isActive = true
+            btn.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            btn.heightAnchor.constraint(equalToConstant: 22).isActive = true
             if color == nil {
                 btn.image = NSImage(systemSymbolName: "nosign", accessibilityDescription: "Aucune")?
-                    .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
+                    .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
                 btn.imageScaling = .scaleProportionallyDown
             }
             dots.addArrangedSubview(btn)
@@ -930,9 +465,8 @@ private final class ShelfColorDotBar: NSView {
         }
 
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            dots.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            dots.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            dots.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             dots.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
         applyColors()
@@ -953,8 +487,6 @@ private final class ShelfColorDotBar: NSView {
 
     private func applyColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = Tokens.Color.glassCardSurface.cgColor
-            layer?.borderColor = Tokens.Color.glassCardBorder.cgColor
             for (color, btn) in buttons {
                 let isSelected = (color == selected)
                 if let color {

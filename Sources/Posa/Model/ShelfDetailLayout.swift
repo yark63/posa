@@ -82,6 +82,14 @@ public enum ShelfPlacement {
         return result
     }
 
+    /// Where a shelf called by a shake goes: beside the pointer, its mouth at the same height, so the files held
+    /// stay visible and one short move drops them in. On the right, or on the left when the screen ends there.
+    public static func anchor(besides mouse: CGPoint, cardWidth: CGFloat, in visible: CGRect) -> CGPoint {
+        let step = Tokens.Layout.shakeGap + cardWidth / 2
+        let fitsRight = mouse.x + step + cardWidth / 2 + margin <= visible.maxX
+        return CGPoint(x: mouse.x + (fitsRight ? step : -step), y: mouse.y)
+    }
+
     /// Small correction that brings the card flush with the margin when it is dragged close to a screen edge.
     public static func snapOffset(card: CGRect, in visible: CGRect) -> CGPoint {
         func nearest(_ gaps: [CGFloat]) -> CGFloat {

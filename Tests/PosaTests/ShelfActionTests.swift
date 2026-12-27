@@ -245,6 +245,15 @@ struct ShelfActionTests {
         #expect(near.minX + ShelfPlacement.snapOffset(card: near, in: screen).x == ShelfPlacement.margin)
     }
 
+    @Test func shakenShelfOpensBesideThePointer() {
+        let screen = CGRect(x: 0, y: 0, width: 1000, height: 800), width = Tokens.Layout.floatingWidth
+        for (x, side) in [(500.0, 1.0), (5, 1), (900, -1), (999, -1)] {
+            let anchor = ShelfPlacement.anchor(besides: CGPoint(x: x, y: 400), cardWidth: width, in: screen)
+            let card = CGRect(x: anchor.x - width / 2, y: 300, width: width, height: 100)
+            #expect(anchor.y == 400 && (side > 0 ? card.minX - x : x - card.maxX) == Tokens.Layout.shakeGap)
+            #expect(screen.contains(card) && Tokens.Layout.shakeGap > Tokens.Layout.magneticDropHalo)
+        }
+    }
     @Test func droppingOnAnOuterEdgeDocksButNotBetweenTwoScreens() {
         let left = CGRect(x: 0, y: 0, width: 1000, height: 800)
         let right = CGRect(x: 1000, y: 0, width: 1000, height: 800)

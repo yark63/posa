@@ -68,6 +68,28 @@ struct SettingsWindowTests {
         #expect(closes == 1)
     }
 
+    @Test func onlyOneLineIsLitEvenWhenTheExitIsLost() throws {
+        let controller = PreferencesWindowController(
+            preferences: PreferencesStore(defaults: makeTestDefaults()), onRecordingShortcut: { _ in }, onClose: {}
+        )
+        let window = try #require(controller.window), root = try #require(window.contentView)
+        controller.select(.shelf)
+        root.layoutSubtreeIfNeeded()
+        let lines = find(SettingsLine.self, in: root)
+        let event = try #require(NSEvent.enterExitEvent(
+            with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil
+        ))
+        // No `mouseExited` in between, like during a scroll
+        for line in lines.prefix(3) { line.mouseEntered(with: event) }
+        #expect(lines.filter(\.isHovered).count == 1 && lines[2].isHovered)
+        // The pointer is not above the window: scrolling puts the last one out
+        window.setFrameOrigin(NSPoint(x: NSEvent.mouseLocation.x + 50, y: NSEvent.mouseLocation.y + 50))
+        let scroll = try #require(find(NSScrollView.self, in: root).first)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 60))
+        #expect(lines.filter(\.isHovered).isEmpty)
+    }
+
     @Test func keyboardClosesTheWindow() throws {
         for (key, code, flags) in [("\u{1b}", UInt16(53), NSEvent.ModifierFlags()), ("w", 13, .command)] {
             var closes = 0

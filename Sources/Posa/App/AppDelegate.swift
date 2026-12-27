@@ -128,6 +128,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.removeItem(at: PasteboardIngester.defaultTempDirectory())
     }
 
+    /// Also asked before an update restarts Posa.
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let lost = store.unsavedTemporaryItems
+        guard !lost.isEmpty else { return .terminateNow }
+        let names = lost.prefix(3).map { "« \($0.displayName) »" }.joined(separator: ", ")
+        let others = lost.count > 3 ? " et \(lost.count - 3) de plus" : ""
+        let quits = Dialogs.confirm(
+            lost.count == 1 ? "Quitter et perdre un élément ?" : "Quitter et perdre \(lost.count) éléments ?",
+            detail: "Seulement sur tes étagères : \(names)\(others). Pour garder un élément, annule puis glisse-le dans un dossier.",
+            button: "Quitter"
+        )
+        return quits ? .terminateNow : .terminateCancel
+    }
+
     public func applicationWillTerminate(_ notification: Notification) {
         hotKeyManager.unregisterAll()
         shakeMonitor.stop()
@@ -220,8 +234,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         controller.onClearRecentShelves = { [weak self] in
             self?.store.clearRecentShelves()
+            self?.recentArchive.forgetDamagedCopy()
         }
-        controller.onClearPinnedShelves = { [weak self] in self?.store.clearPinnedShelves() }
+        controller.onClearPinnedShelves = { [weak self] in
+            self?.store.clearPinnedShelves()
+            self?.recentArchive.forgetDamagedCopy()
+        }
         controller.onOpenGuide = { [weak self] in self?.openGuide() }
         controller.onOpenPreferences = { [weak self] in
             self?.openPreferences()
@@ -283,6 +301,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         } else {
             teardownNotchPanels()
+            // Its shelf would stay open with nothing to show it
+            if let shelf = store.notchShelf() { convertNotchToFloating(shelfID: shelf.id, anchor: preferredAnchor()) }
         }
 
         statusBarController?.setIcon(preferences.menuBarIcon)
@@ -353,7 +373,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             panel.menuProvider = { [weak self] shelf in self?.actions.menu(for: shelf.id, items: shelf.items) }
             panel.onDragOutEnded = { [weak self] shelf, operation in
-                self?.handleDragOut(of: shelf.items, from: shelf.id, operation: operation, everything: true)
+                self?.handleDragOut(of: shelf.items, from: shelf.id, operation: operation)
             }
             panel.orderFrontRegardless()
             notchPanels.append(panel)
@@ -391,17 +411,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Shelf Actions
 
-    /// Mouse-shake: bring the most recent open shelf under the cursor instantly so CoreDrag accepts drops on frame 0.
+    /// Mouse-shake: bring the most recent open shelf beside the cursor instantly so CoreDrag accepts drops on frame 0.
     /// Shelves parked on a screen edge stay there. A new shelf is created only when none is open.
-    private func summonFloatingShelf(near anchor: NSPoint) {
+    private func summonFloatingShelf(near mouse: NSPoint) {
+        let visible = (NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main)?.visibleFrame
+        func beside(_ width: CGFloat) -> NSPoint {
+            visible.map { ShelfPlacement.anchor(besides: mouse, cardWidth: width, in: $0) } ?? mouse
+        }
         if let open = store.shelves.last(where: { $0.presentation == .floating && $0.dockEdge == nil }),
            let panel = floatingPanels[open.id] {
-            panel.recenter(near: anchor, animated: false)
+            panel.recenter(near: beside(panel.cardFrame.width), animated: false)
             offerInstantActions(on: open.id)
             return
         }
         nextAppearInstant = true
-        openNewFloatingShelf(near: anchor)
+        openNewFloatingShelf(near: beside(Tokens.Layout.floatingWidth))
         nextAppearInstant = false
         if let new = store.shelves.last(where: { $0.presentation == .floating && $0.isEmpty }) { offerInstantActions(on: new.id) }
     }
@@ -501,9 +525,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Files that really left are dropped from the shelf. Finder may still be moving them when the drag ends.
-    private func handleDragOut(of items: [ShelfItem], from shelfID: UUID, operation: NSDragOperation, everything: Bool) {
+    private func handleDragOut(of items: [ShelfItem], from shelfID: UUID, operation: NSDragOperation) {
         let shelf = store.shelf(id: shelfID)
         let closing = shelf?.closeAfterDragOut ?? preferences.closeAfterDragOut
+        let everything = store.markTakenOut(Set(items.map(\.id)), from: shelfID)
         guard movesOnDragOut(shelf), !operation.isDisjoint(with: [.move, .generic]) else {
             if everything, closing == .always { store.closeShelf(shelfID) }
             return
@@ -529,9 +554,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         case .open: actions.open(item)
         case .reveal where item.fileURL != nil: NSWorkspace.shared.activateFileViewerSelecting([item.fileURL!])
         case .quickLook where item.fileURL != nil:
-            QuickLookCoordinator.shared.togglePreview(
-                items: items, selectedIndex: items[..<index].count { $0.fileURL != nil }
-            )
+            QuickLookCoordinator.shared.togglePreview(items: items, selectedIndex: index)
         default: actions.open(item)
         }
     }
@@ -565,9 +588,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let result = store.undo() else { return }
         switch result {
         case .reopenedShelf(let shelf):
-            if shelf.presentation == .floating {
-                ensureFloatingPanel(for: shelf, anchor: NSEvent.mouseLocation)
-            }
+            ensureFloatingPanel(for: shelf, anchor: NSEvent.mouseLocation)
         case .restoredItem(_, let shelfID):
             floatingPanels[shelfID]?.orderFrontRegardless()
         }
@@ -772,7 +793,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.onOpenItem = { [weak self] in self?.openItem(at: $0, of: shelf.id) }
         panel.onToggleListRequested = { [weak self] in self?.preferences.showsList.toggle() }
         panel.onInstantAction = { [weak self] in self?.runInstantAction($0, on: $1, shelfID: shelf.id) }
-        panel.onDragOutEnded = { [weak self] in self?.handleDragOut(of: $0, from: shelf.id, operation: $1, everything: $2) }
+        panel.onDragOutEnded = { [weak self] in self?.handleDragOut(of: $0, from: shelf.id, operation: $1) }
         panel.menuProvider = { [weak self] in self?.actions.menu(for: shelf.id, items: $0) }
         panel.onOpenPalette = { [weak self] items, cardRect in
             self?.togglePalette(for: shelf.id, items: items, anchorCardRect: cardRect)

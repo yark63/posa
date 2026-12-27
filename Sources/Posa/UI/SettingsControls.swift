@@ -150,6 +150,7 @@ final class SettingsButton: SettingsControl {
         self.init(text, symbol: symbol) {
             guard let button else { return }
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: button)
+            HoverFocus.recheck()
         }
         button = self
         setAccessibilityRole(.popUpButton)
@@ -166,10 +167,10 @@ final class SettingsButton: SettingsControl {
 
 /// One setting per line: icon, plain name, control on the right. The whole line answers the click.
 @MainActor
-final class SettingsLine: NSView {
+final class SettingsLine: NSView, HoverHighlight {
     private let icon = NSImageView()
     private let onClick: (() -> Void)?
-    private var isHovered = false
+    private(set) var isHovered = false
     private var area: NSTrackingArea?
 
     /// `onClick`: what the line does outside of its control. `nil` leaves it inert, without a hover.
@@ -231,13 +232,20 @@ final class SettingsLine: NSView {
         area = next
     }
 
-    override func mouseEntered(with event: NSEvent) { isHovered = onClick != nil; applyColor() }
-    override func mouseExited(with event: NSEvent) { isHovered = false; applyColor() }
+    override func mouseEntered(with event: NSEvent) {
+        HoverFocus.enter(self)
+        isHovered = onClick != nil
+        applyColor()
+    }
+    override func mouseExited(with event: NSEvent) { endHover() }
+    func endHover() { isHovered = false; applyColor() }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyColor() }
     /// Never moves the window from here, even on an inert line.
     override func mouseDown(with event: NSEvent) {}
     override func mouseUp(with event: NSEvent) {
         if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+        // The click may have opened a list, closed elsewhere
+        HoverFocus.recheck()
     }
 
     private func applyColor() {
@@ -318,6 +326,12 @@ final class SettingsPopup: NSPopUpButton {
         let size = super.intrinsicContentSize
         guard let font, let title = titleOfSelectedItem else { return size }
         return NSSize(width: ceil((title as NSString).size(withAttributes: [.font: font]).width) + 12, height: size.height)
+    }
+
+    /// Returns once the list is closed, maybe far from this line.
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        HoverFocus.recheck()
     }
 
     @objc private func picked() {

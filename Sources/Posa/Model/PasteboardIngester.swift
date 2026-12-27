@@ -68,7 +68,8 @@ public enum PasteboardIngester {
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
         ) as? [URL], !fileURLs.isEmpty {
-            return fileURLs.map { ShelfItem.fromFileURL($0, isManagedTemporary: false) }
+            // A result dragged or pasted from one shelf to another is still a temporary file
+            return fileURLs.map { ShelfItem.fromFileURL($0, isManagedTemporary: isInside(tempDirectory, $0)) }
         }
 
         // 2. Web URLs (Safari, Chrome, Helium, etc.)
@@ -122,6 +123,15 @@ public enum PasteboardIngester {
 
     public static func defaultTempDirectory() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("Posa", isDirectory: true)
+    }
+
+    static func isInside(_ folder: URL, _ url: URL) -> Bool {
+        func path(_ url: URL) -> String {
+            let path = url.standardizedFileURL.path
+            // The same temporary folder is written both ways by macOS
+            return path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
+        }
+        return path(url).hasPrefix(path(folder) + "/")
     }
 
     /// Keeps received data as a temporary file, in a folder of its own so its name stays clean.

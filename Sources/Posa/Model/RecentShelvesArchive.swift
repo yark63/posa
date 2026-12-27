@@ -16,6 +16,33 @@ public final class RecentShelvesArchive {
         var pinned: Bool?
     }
 
+    /// The same record read piece by piece: an unknown color costs the color, not the shelf.
+    private struct ReadableRecord: Decodable {
+        let record: Record
+        let isComplete: Bool
+
+        private enum CodingKeys: String, CodingKey { case id, createdAt, closedAt, items, name, color, pinned }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            var complete = true
+            func optional<T: Decodable>(_ type: T.Type, _ key: CodingKeys) -> T? {
+                do { return try values.decodeIfPresent(type, forKey: key) } catch {
+                    complete = false
+                    return nil
+                }
+            }
+            let items = try values.decode([Lossy<Item>].self, forKey: .items)
+            record = Record(
+                id: try values.decode(UUID.self, forKey: .id),
+                createdAt: optional(Date.self, .createdAt) ?? Date(), closedAt: optional(Date.self, .closedAt),
+                items: items.compactMap(\.value), name: optional(String.self, .name),
+                color: optional(ShelfColor.self, .color), pinned: optional(Bool.self, .pinned)
+            )
+            isComplete = complete && items.allSatisfy { $0.value != nil }
+        }
+    }
+
     private struct Item: Codable {
         let name: String
         let url: URL
@@ -34,11 +61,26 @@ public final class RecentShelvesArchive {
         URL.applicationSupportDirectory.appending(path: "Posa/recent-shelves.json")
     }
 
-    /// Oldest first. A missing or damaged file simply means no recent shelves.
+    /// The file as it was when a part of it could not be read, since the next save replaces it.
+    var damagedCopyURL: URL { fileURL.deletingLastPathComponent().appending(path: "recent-shelves-illisible.json") }
+
+    public func forgetDamagedCopy() { try? FileManager.default.removeItem(at: damagedCopyURL) }
+
+    private func keepDamagedCopy(_ data: Data) {
+        do {
+            try data.write(to: damagedCopyURL, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: damagedCopyURL.path)
+        } catch {
+            NSLog("Posa: damaged recent shelves not copied (%@)", error.localizedDescription)
+        }
+    }
+
+    /// Oldest first. A missing file means no recent shelves; in a damaged one, everything readable is kept.
     public func load() -> [Shelf] {
-        guard let data = try? Data(contentsOf: fileURL),
-              let records = try? JSONDecoder().decode([Record].self, from: data) else { return [] }
-        return records.compactMap { record in
+        guard let data = try? Data(contentsOf: fileURL) else { return [] }
+        let read = (try? JSONDecoder().decode([Lossy<ReadableRecord>].self, from: data)) ?? nil
+        if read?.allSatisfy({ $0.value?.isComplete == true }) != true { keepDamagedCopy(data) }
+        return (read ?? []).compactMap(\.value?.record).compactMap { record in
             let items = record.items.compactMap(Self.shelfItem)
             guard !items.isEmpty else { return nil }
             var shelf = Shelf(id: record.id, items: items, createdAt: record.createdAt, closedAt: record.closedAt)

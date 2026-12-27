@@ -322,6 +322,8 @@ private final class StatusBarDropView: NSView {
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        // A source inside the app is one of Posa's shelves: its files could come back to it, and close it as if they had left
+        guard sender.draggingSource == nil else { return [] }
         onHighlightChanged?(true)
         return .copy
     }

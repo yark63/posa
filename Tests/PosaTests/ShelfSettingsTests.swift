@@ -35,6 +35,21 @@ struct ShelfSettingsTests {
         #expect(again.watchedFolders.map(\.url.path) == ["/tmp/é t é"])
     }
 
+    @Test("A shelf closes by itself once all its files are out, together or one by one")
+    func closesWhenEverythingIsOut() throws {
+        #expect(PreferencesStore(defaults: makeTestDefaults()).closeAfterDragOut == .always)
+        let store = ShelfStore()
+        let items = ["a", "b", "c"].map { ShelfItem.fromFileURL(URL(filePath: "/tmp/\($0).txt")) }
+        let shelf = store.createShelf(presentation: .floating)
+        store.addItems(items, to: shelf.id)
+        #expect(!store.markTakenOut([items[0].id], from: shelf.id))
+        #expect(!store.markTakenOut([items[0].id, items[1].id], from: shelf.id))
+        #expect(store.markTakenOut([items[2].id], from: shelf.id))
+        // A new file is not out yet
+        store.addItems([.fromFileURL(URL(filePath: "/tmp/d.txt"))], to: shelf.id)
+        #expect(!store.markTakenOut([items[0].id], from: shelf.id))
+    }
+
     @Test("Keeps the chosen order when files are added")
     func sorts() {
         let store = ShelfStore()

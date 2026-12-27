@@ -152,6 +152,8 @@ public final class ShelfStore {
 
     /// Lightweight change listener (avoids Combine overhead to stay ultra-light on RAM).
     public var onChange: (() -> Void)?
+    /// Files already dragged out of each open shelf, kept in memory only.
+    private var takenOut: [UUID: Set<UUID>] = [:]
 
     public init(
         maxUndoDepth: Int = 15,
@@ -238,6 +240,7 @@ public final class ShelfStore {
             return
         }
         var closed = shelves.remove(at: index)
+        takenOut[shelfID] = nil
         closed.closedAt = Date()
         if !closed.isEmpty {
             pushUndo(.reopenShelf(closed))
@@ -287,12 +290,16 @@ public final class ShelfStore {
         guard !moves.isEmpty else { return }
         let byPath = Dictionary(moves.map { ($0.key.standardizedFileURL.path, $0.value) }, uniquingKeysWith: { $1 })
         func follow(_ item: ShelfItem) -> ShelfItem {
-            guard case .file(let url, let isDirectory, _) = item.kind,
+            guard case .file(let url, let isDirectory, let isManagedTemporary) = item.kind,
                   let target = byPath[url.standardizedFileURL.path] else { return item }
             return ShelfItem(
                 id: item.id,
-                // Once the user has filed a result somewhere, Posa must never clean it up
-                kind: .file(url: target, isDirectory: isDirectory, isManagedTemporary: false),
+                // Once the user has filed a result somewhere, Posa must never clean it up.
+                // Only renamed, it is still in Posa's folder, emptied on quit: it stays temporary.
+                kind: .file(
+                    url: target, isDirectory: isDirectory,
+                    isManagedTemporary: isManagedTemporary && PasteboardIngester.isInside(PasteboardIngester.defaultTempDirectory(), target)
+                ),
                 displayName: target.lastPathComponent, byteSize: item.byteSize, addedAt: item.addedAt
             )
         }
@@ -312,6 +319,24 @@ public final class ShelfStore {
     /// Drops references to files that left for good (moved out or trashed): there is nothing to undo.
     public func forgetItems(_ itemIDs: Set<UUID>, from shelfID: UUID) {
         change(shelfID) { $0.items.removeAll { itemIDs.contains($0.id) } }
+    }
+
+    /// Remembers what was dragged out. True once every file of the shelf left it, together or one by one.
+    public func markTakenOut(_ itemIDs: Set<UUID>, from shelfID: UUID) -> Bool {
+        guard let shelf = shelf(id: shelfID) else { return false }
+        takenOut[shelfID, default: []].formUnion(itemIDs)
+        return shelf.items.allSatisfy { takenOut[shelfID]?.contains($0.id) == true }
+    }
+
+    /// What quitting would lose: made or received by Posa, still on an open shelf, and never taken out.
+    public var unsavedTemporaryItems: [ShelfItem] {
+        var seen = Set<URL>()
+        return shelves.flatMap { shelf in
+            shelf.items.filter { item in
+                guard let url = item.managedTemporaryURL, takenOut[shelf.id]?.contains(item.id) != true else { return false }
+                return seen.insert(url).inserted
+            }
+        }
     }
 
     /// Switches a shelf between docked and undocked on a screen edge.
@@ -350,6 +375,8 @@ public final class ShelfStore {
         case .reopenShelf(var shelf):
             shelf.dockEdge = nil
             shelf.closedAt = nil
+            // The notch shows one shelf only, and can be turned off: reopened there, this one could stay invisible
+            shelf.presentation = .floating
             shelves.append(shelf)
             onChange?()
             return .reopenedShelf(shelf)

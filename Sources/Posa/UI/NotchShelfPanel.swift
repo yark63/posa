@@ -451,6 +451,9 @@ private final class NotchShelfRootView: NSView, NSDraggingSource {
     // MARK: - NSDraggingDestination
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        // Put back where they come from (every screen shows the same notch shelf), files have not left:
+        // accepted, the drop would count as an exit and close the shelf
+        guard !(sender.draggingSource is NotchShelfRootView) else { return [] }
         onDragHoverChanged?(true)
         return .copy
     }

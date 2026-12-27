@@ -2,9 +2,42 @@ import AppKit
 
 // Pieces shared by the two Liquid Glass menus: the one under the menu bar icon and the one behind the three dots.
 
+/// A view that lights up under the pointer.
+@MainActor
+protocol HoverHighlight: NSView {
+    func endHover()
+}
+
+/// One lit view at a time. AppKit forgets `mouseExited` when a list scrolls or a menu opens: without this,
+/// lines stay lit behind the pointer.
+@MainActor
+enum HoverFocus {
+    private static weak var current: (any HoverHighlight)?
+
+    static func enter(_ view: any HoverHighlight) {
+        if let current, current !== view { current.endHover() }
+        current = view
+    }
+
+    /// To call after anything that moves the views under a still pointer.
+    static func recheck() {
+        guard let view = current else { return }
+        guard let window = view.window, contains(window.mouseLocationOutsideOfEventStream, in: view) else { return clear() }
+    }
+
+    static func clear() {
+        current?.endHover()
+        current = nil
+    }
+
+    static func contains(_ point: NSPoint, in view: NSView) -> Bool {
+        view.visibleRect.contains(view.convert(point, from: nil))
+    }
+}
+
 /// Anything clickable in a menu: hover, press, accessibility. Subclasses only draw, in `applyState`.
 @MainActor
-class MenuControl: NSView {
+class MenuControl: NSView, HoverHighlight {
     private(set) var isHovered = false
     private(set) var isPressed = false
     private var area: NSTrackingArea?
@@ -41,8 +74,13 @@ class MenuControl: NSView {
         area = next
     }
 
-    override func mouseEntered(with event: NSEvent) { isHovered = isEnabled; refresh() }
-    override func mouseExited(with event: NSEvent) { isHovered = false; isPressed = false; refresh() }
+    override func mouseEntered(with event: NSEvent) {
+        HoverFocus.enter(self)
+        isHovered = isEnabled
+        refresh()
+    }
+    override func mouseExited(with event: NSEvent) { endHover() }
+    func endHover() { isHovered = false; isPressed = false; refresh() }
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { isPressed = isEnabled; refresh() }

@@ -138,7 +138,7 @@ public enum CloseAfterDragOut: String, CaseIterable, Sendable {
         switch self {
         case .never: return "Jamais"
         case .whenMoved: return "Quand tout a été déplacé"
-        case .always: return "Toujours"
+        case .always: return "Quand tout est sorti"
         }
     }
 }
@@ -212,6 +212,11 @@ public struct WatchedFolder: Codable, Hashable, Sendable {
 
     /// Rules added later are missing from older settings: they must never make a saved folder unreadable.
     public init(from decoder: Decoder) throws {
+        // The first version stored bare folders
+        if let bare = try? decoder.singleValueContainer().decode(URL.self) {
+            url = bare
+            return
+        }
         let values = try decoder.container(keyedBy: CodingKeys.self)
         url = try values.decode(URL.self, forKey: .url)
         includesSubfolders = try values.decodeIfPresent(Bool.self, forKey: .includesSubfolders) ?? false
@@ -265,8 +270,9 @@ public struct CustomAction: Codable, Hashable, Identifiable, Sendable {
 extension PreferencesStore {
     /// Off by default: files always leave as copies unless the user ticks this.
     public var movesOnDragOut: Bool { get { flag("posa.shelf.moveOnDragOut") } set { set(newValue, "posa.shelf.moveOnDragOut") } }
+    /// By default a shelf closes once all its files are out, copied or moved. ⌘Z reopens it.
     public var closeAfterDragOut: CloseAfterDragOut {
-        get { choice("posa.shelf.closeAfterDragOut", .whenMoved) } set { set(newValue.rawValue, "posa.shelf.closeAfterDragOut") }
+        get { choice("posa.shelf.closeAfterDragOut", .always) } set { set(newValue.rawValue, "posa.shelf.closeAfterDragOut") }
     }
     public var dragModifier: DragModifier {
         get { choice("posa.trigger.modifier", .off) } set { set(newValue.rawValue, "posa.trigger.modifier") }
@@ -304,11 +310,7 @@ extension PreferencesStore {
         get { decoded("posa.actions.custom", []) } set { encode(newValue, "posa.actions.custom") }
     }
     public var watchedFolders: [WatchedFolder] {
-        get {
-            // The first version stored bare folders
-            decoded("posa.watch.folders", decoded("posa.watch.folders", [URL]()).map { WatchedFolder(url: $0) })
-        }
-        set { encode(newValue, "posa.watch.folders") }
+        get { decoded("posa.watch.folders", []) } set { encode(newValue, "posa.watch.folders") }
     }
     /// Each new shelf gets the least used color among the open ones.
     public var colorsNewShelves: Bool { get { flag("posa.shelf.autoColor") } set { set(newValue, "posa.shelf.autoColor") } }
@@ -372,6 +374,13 @@ extension PreferencesStore {
 
     private func decoded<T: Decodable>(_ key: String, _ fallback: T) -> T {
         defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) } ?? fallback
+    }
+
+    /// In a list, only the unreadable values are left out.
+    private func decoded<T: Decodable>(_ key: String, _ fallback: [T]) -> [T] {
+        guard let values = decoded(key, nil as [Lossy<T>]?) else { return fallback }
+        let readable = values.compactMap(\.value)
+        return readable.isEmpty && !values.isEmpty ? fallback : readable
     }
 
     private func encode<T: Encodable>(_ value: T, _ key: String) {

@@ -199,6 +199,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let old = listArea.subviews.first as? NSScrollView
         let scrolled = listedTab == selectedTab ? old?.contentView.bounds.origin ?? .zero : .zero
         listedTab = selectedTab
+        if let old { NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: old.contentView) }
         old?.removeFromSuperview()
 
         let stack = NSStackView()
@@ -243,12 +244,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         scroll.automaticallyAdjustsContentInsets = false
         scroll.documentView = document
         listArea.addSubview(scroll)
+        // The lines move under a still pointer
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(listScrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
 
         window.title = "Réglages de Posa, \(selectedTab.label)"
         scroll.contentView.scroll(to: scrolled)
         scroll.reflectScrolledClipView(scroll.contentView)
         window.recalculateKeyViewLoop()
     }
+
+    @objc private func listScrolled() { HoverFocus.recheck() }
 
     /// Shorter only on a screen too small for it.
     private func fitToScreen(_ window: NSWindow) {
@@ -318,7 +324,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             choice("Nouvelle étagère", "cursorarrow", NewShelfPosition.allCases, \.label, preferences.newShelfPosition) { preferences.newShelfPosition = $0 },
             choice("Ajouter ce qui arrive", "plus", AddTarget.allCases, \.label, preferences.addTarget) { preferences.addTarget = $0 },
             toggle("Rendre une nouvelle étagère active au clavier", "keyboard", preferences.focusesNewShelf) { preferences.focusesNewShelf = $0 },
-            note("Secouer la souris ouvre toujours l'étagère sous le curseur."),
+            note("Secouer la souris ouvre toujours l'étagère à côté du curseur."),
             header("Repartir de zéro"),
             button("Rétablir les réglages d'origine…", symbol: "arrow.counterclockwise") { [weak self] in
                 guard Dialogs.confirm(
@@ -648,6 +654,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     public func windowDidResignKey(_ notification: Notification) {
         stopRecording()
+        HoverFocus.clear()
     }
 
     public func windowWillClose(_ notification: Notification) {

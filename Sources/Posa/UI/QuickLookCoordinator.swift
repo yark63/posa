@@ -12,7 +12,13 @@ public final class QuickLookCoordinator: NSObject, QLPreviewPanelDataSource, QLP
         super.init()
     }
 
-    /// Toggles Quick Look for the given shelf items starting at `selectedIndex`.
+    /// Position among the previewable files of the item at `index` in the shelf: web links have no preview.
+    static func previewIndex(of index: Int, in items: [ShelfItem]) -> Int {
+        let files = items.count { $0.fileURL != nil }
+        return max(0, min(items.prefix(max(0, index)).count { $0.fileURL != nil }, files - 1))
+    }
+
+    /// Toggles Quick Look for the given shelf items, starting at the one at `selectedIndex` in `items`.
     public func togglePreview(items: [ShelfItem], selectedIndex: Int = 0) {
         let urls = items.compactMap(\.fileURL)
         guard !urls.isEmpty, let panel = QLPreviewPanel.shared() else { return }
@@ -26,8 +32,7 @@ public final class QuickLookCoordinator: NSObject, QLPreviewPanelDataSource, QLP
         panel.dataSource = self
         panel.delegate = self
         panel.reloadData()
-        let clampedIndex = max(0, min(selectedIndex, urls.count - 1))
-        panel.currentPreviewItemIndex = clampedIndex
+        panel.currentPreviewItemIndex = Self.previewIndex(of: selectedIndex, in: items)
         panel.makeKeyAndOrderFront(nil)
     }
 

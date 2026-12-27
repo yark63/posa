@@ -27,7 +27,7 @@ public final class FloatingShelfPanel: NSPanel {
     public var onOpenItem: ((Int) -> Void)?
     public var onToggleListRequested: (() -> Void)?
     /// The shelf's own content left through a drag. `everything` is true when no item stayed behind.
-    public var onDragOutEnded: ((_ items: [ShelfItem], _ operation: NSDragOperation, _ everything: Bool) -> Void)?
+    public var onDragOutEnded: ((_ items: [ShelfItem], _ operation: NSDragOperation) -> Void)?
     public var onInstantAction: ((FileAction, [ShelfItem]) -> Void)?
     public var menuProvider: (([ShelfItem]) -> NSMenu?)?
     /// Opens the Liquid Glass Tactile Palette beside the pebble (falls back to `menuProvider` if unset).
@@ -157,7 +157,7 @@ public final class FloatingShelfPanel: NSPanel {
         containerView.animateAppear(fromEdge: fromEdge)
     }
 
-    /// Instant full-opacity appearance centered under the cursor (used by mouse-shake so CoreDrag accepts drops immediately).
+    /// Instant full-opacity appearance (used by mouse-shake so CoreDrag accepts drops immediately).
     public func presentImmediatelyForDrop() {
         isDismissing = false
         orderFrontRegardless()
@@ -265,7 +265,7 @@ public final class FloatingShelfPanel: NSPanel {
         containerView.onOpenIndex = { [weak self] in self?.onOpenItem?($0) }
         containerView.onToggleList = { [weak self] in self?.onToggleListRequested?() }
         containerView.onInstantAction = { [weak self] in self?.onInstantAction?($0, $1) }
-        containerView.onDragOutEnded = { [weak self] in self?.onDragOutEnded?($0, $1, $2) }
+        containerView.onDragOutEnded = { [weak self] in self?.onDragOutEnded?($0, $1) }
         containerView.onDroppedAtEdge = { [weak self] in self?.onDockAtEdge?($0) }
         containerView.onDockRequested = { [weak self] in
             guard let self else { return }
@@ -324,7 +324,7 @@ private final class FloatingShelfContainerView: NSView {
     var onOpenIndex: ((Int) -> Void)?
     var onToggleList: (() -> Void)?
     var onInstantAction: ((FileAction, [ShelfItem]) -> Void)?
-    var onDragOutEnded: (([ShelfItem], NSDragOperation, Bool) -> Void)?
+    var onDragOutEnded: (([ShelfItem], NSDragOperation) -> Void)?
     var onDroppedAtEdge: ((DockEdge) -> Void)?
     var menuProvider: (([ShelfItem]) -> NSMenu?)? {
         didSet {
@@ -502,7 +502,7 @@ private final class FloatingShelfContainerView: NSView {
             self?.onOpenIndex?(idx)
         }
         squareCard.onToggleList = { [weak self] in self?.onToggleList?() }
-        squareCard.onDragOutEnded = { [weak self] in self?.onDragOutEnded?($0, $1, $2) }
+        squareCard.onDragOutEnded = { [weak self] in self?.onDragOutEnded?($0, $1) }
         squareCard.onDroppedAtEdge = { [weak self] in self?.onDroppedAtEdge?($0) }
         squareCard.onQuickLookIndex = { [weak self] idx in
             guard let self else { return }
@@ -972,7 +972,7 @@ private final class FrostedSquareCardView: PocketGlassView, NSDraggingSource {
     var menuProvider: (([ShelfItem]) -> NSMenu?)?
     var onOpenIndex: ((Int) -> Void)?
     var onToggleList: (() -> Void)?
-    var onDragOutEnded: (([ShelfItem], NSDragOperation, Bool) -> Void)?
+    var onDragOutEnded: (([ShelfItem], NSDragOperation) -> Void)?
     var onDroppedAtEdge: ((DockEdge) -> Void)?
     private var draggedItems: [ShelfItem] = []
 
@@ -1475,7 +1475,7 @@ private final class FrostedSquareCardView: PocketGlassView, NSDraggingSource {
         let items = draggedItems
         draggedItems = []
         guard !operation.isEmpty, !items.isEmpty else { return }
-        onDragOutEnded?(items, operation, items.count == shelf.items.count)
+        onDragOutEnded?(items, operation)
     }
 
     func isOwnDragSource(_ sender: any NSDraggingInfo) -> Bool {

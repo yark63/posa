@@ -378,6 +378,7 @@ public enum Tokens {
         public static let pocketCardEdge: CGFloat = 2
         public static let pocketDropHeight: CGFloat = 90      // the files fall in from there
         public static let lipActionChipSize: CGFloat = 24     // exact 1:1 Cobalt circle, same size as the close button
+        public static let shakeGap: CGFloat = 40              // between the pointer and the pocket called by a shake, wider than the halo
         public static let magneticDropHalo: CGFloat = 24      // forgiving drop catch margin around the pocket
 
         public static let tilePageRadius: CGFloat = 5

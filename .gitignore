@@ -1,0 +1,23 @@
+# Environment and secrets
+.env*
+!.env.example
+
+# Swift / Xcode / SPM
+.build/
+build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+*.app/
+*.dmg
+*.zip
+
+# Tools and OS
+.worktrees/
+.DS_Store
+.obsidian/workspace*
+__pycache__/
+seo/imports/
+scripts/_*

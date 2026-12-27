@@ -1,0 +1,54 @@
+import AppKit
+import Testing
+@testable import PosaCore
+
+@MainActor
+struct SettingsWindowTests {
+    private func find<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+        view.subviews.flatMap { ($0 as? T).map { [$0] } ?? find(type, in: $0) }
+    }
+
+    private func texts(in view: NSView) -> [String] { find(NSTextField.self, in: view).map(\.stringValue) }
+
+    @Test func everyPageKeepsTheSameWindowSizeAndFitsItsWidth() throws {
+        let controller = PreferencesWindowController(
+            preferences: PreferencesStore(defaults: makeTestDefaults()), onRecordingShortcut: { _ in }, onClose: {}
+        )
+        let window = try #require(controller.window), root = try #require(window.contentView)
+        let size = window.frame.size
+        for tab in PreferencesWindowController.Tab.allCases {
+            controller.select(tab)
+            root.layoutSubtreeIfNeeded()
+            #expect(window.frame.size == size, "\(tab)")
+            for card in find(SettingsCardView.self, in: root) {
+                #expect(card.fittingSize.width <= card.frame.width, "\(tab)")
+            }
+        }
+    }
+
+    @Test func wholeLineTogglesTheSwitchOnce() throws {
+        var changes: [Bool] = []
+        let row = SettingsSwitchRow(title: "Essai", isOn: false) { changes.append($0) }
+        row.frame = NSRect(x: 0, y: 0, width: 300, height: 22)
+        let click = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: NSPoint(x: 20, y: 10), modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0
+        ))
+        row.mouseUp(with: click)
+        #expect(changes == [true])
+    }
+
+    @Test func guideShowsTheRealShortcutOrNone() throws {
+        func guide(_ shortcut: String?) throws -> [String] {
+            let controller = QuickGuideWindowController(
+                content: .init(newShelfShortcut: shortcut, opensOnShake: false),
+                onShakeChange: { _ in }, onTry: {}, onSettings: {}, onClose: {}
+            )
+            return texts(in: try #require(controller.window?.contentView))
+        }
+        #expect(try guide("⌃ P").contains { $0.contains("⌃ P") })
+        #expect(try !guide(nil).contains { $0.contains("⌥") })
+        #expect(Tokens.Layout.guidePreviewRadius == Tokens.Layout.guidePebbleRadius - Tokens.Layout.guidePebblePadding)
+        #expect(Tokens.Layout.guidePebbleWidth / Tokens.Layout.guidePebbleHeight == 0.8)
+    }
+}

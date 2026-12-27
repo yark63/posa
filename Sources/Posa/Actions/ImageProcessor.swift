@@ -16,7 +16,50 @@ enum ImageProcessor {
     }
 
     private static let maxStitchSide = 30_000
-    private static let maxStitchPixels = 250_000_000
+    private static let maxStitchPixels: Int64 = 250_000_000
+
+    private struct ImageHeader {
+        let width: Int
+        let height: Int
+        let hasAlpha: Bool
+    }
+
+    private static func readHeader(of url: URL) throws -> ImageHeader {
+        let source = try openSource(url)
+        let info = metadata(of: source)
+        guard let rawW = info[kCGImagePropertyPixelWidth] as? Double,
+              let rawH = info[kCGImagePropertyPixelHeight] as? Double,
+              rawW > 0, rawH > 0 else {
+            throw ActionError.unreadable(url.lastPathComponent)
+        }
+        let isTurned = (info[kCGImagePropertyOrientation] as? Int ?? 1) >= 5
+        let width = Int((isTurned ? rawH : rawW).rounded())
+        let height = Int((isTurned ? rawW : rawH).rounded())
+        let hasAlpha = (info[kCGImagePropertyHasAlpha] as? Bool) ?? false
+        return ImageHeader(width: max(1, width), height: max(1, height), hasAlpha: hasAlpha)
+    }
+
+    /// Computes output geometry from headers alone so oversized stitches are rejected before decoding any pixels.
+    static func stitchGeometry(
+        for headers: [(width: Int, height: Int)],
+        direction: StitchDirection
+    ) throws -> (width: Int, height: Int, tileSizes: [(width: Int, height: Int)]) {
+        guard headers.count > 1 else { throw ActionError.nothingToDo }
+        let common = headers.map { direction == .vertical ? $0.width : $0.height }.min() ?? 1
+        let sizes = headers.map { header -> (width: Int, height: Int) in
+            let ratio = Double(common) / Double(direction == .vertical ? header.width : header.height)
+            return direction == .vertical
+                ? (common, max(1, Int((Double(header.height) * ratio).rounded())))
+                : (max(1, Int((Double(header.width) * ratio).rounded())), common)
+        }
+        let width = direction == .vertical ? common : sizes.map(\.width).reduce(0, +)
+        let height = direction == .vertical ? sizes.map(\.height).reduce(0, +) : common
+        guard max(width, height) <= maxStitchSide,
+              Int64(width) * Int64(height) <= maxStitchPixels else {
+            throw ActionError.tooLarge
+        }
+        return (width, height, sizes)
+    }
 
     // MARK: - One file in, one file out
 
@@ -69,7 +112,9 @@ enum ImageProcessor {
         let orientation = metadata(of: source)[kCGImagePropertyOrientation] as? Int ?? 1
         let target = FilePlacement.freeURL(in: folder, stem: "\(url.stem) sans infos", ext: url.pathExtension)
 
+        // Lossless copy avoids re-compressing JPEG/HEIC; PNG is already lossless and ImageIO's copy can leave raw tEXt/iTXt chunks behind.
         if let type = CGImageSourceGetType(source),
+           type as String != ImageFormat.png.typeIdentifier,
            let destination = CGImageDestinationCreateWithURL(target as CFURL, type, 1, nil) {
             let empty = CGImageMetadataCreateMutable()
             CGImageMetadataSetValueWithPath(empty, nil, "tiff:Orientation" as CFString, "\(orientation)" as CFString)
@@ -100,52 +145,93 @@ enum ImageProcessor {
     static func hasPrivateMetadata(_ url: URL) -> Bool {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return true }
         let found = metadata(of: source)
-        if found[kCGImagePropertyGPSDictionary] != nil || found[kCGImagePropertyIPTCDictionary] != nil { return true }
+        let privateDicts: [CFString] = [
+            kCGImagePropertyGPSDictionary, kCGImagePropertyIPTCDictionary, kCGImagePropertyExifAuxDictionary,
+            kCGImagePropertyMakerAppleDictionary, kCGImagePropertyMakerCanonDictionary, kCGImagePropertyMakerNikonDictionary,
+            kCGImagePropertyMakerMinoltaDictionary, kCGImagePropertyMakerFujiDictionary,
+            kCGImagePropertyMakerOlympusDictionary, kCGImagePropertyMakerPentaxDictionary
+        ]
+        if privateDicts.contains(where: { found[$0] != nil }) { return true }
+
         let tiff = found[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
-        if [kCGImagePropertyTIFFMake, kCGImagePropertyTIFFModel, kCGImagePropertyTIFFArtist, kCGImagePropertyTIFFDateTime]
-            .contains(where: { tiff[$0] != nil }) { return true }
+        let privateTIFF: [CFString] = [
+            kCGImagePropertyTIFFMake, kCGImagePropertyTIFFModel, kCGImagePropertyTIFFArtist, kCGImagePropertyTIFFDateTime,
+            kCGImagePropertyTIFFSoftware, kCGImagePropertyTIFFHostComputer, kCGImagePropertyTIFFCopyright,
+            kCGImagePropertyTIFFImageDescription
+        ]
+        if privateTIFF.contains(where: { tiff[$0] != nil }) { return true }
+
         let exif = found[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
-        return [kCGImagePropertyExifDateTimeOriginal, kCGImagePropertyExifBodySerialNumber,
-                kCGImagePropertyExifCameraOwnerName, kCGImagePropertyExifLensModel, kCGImagePropertyExifUserComment]
-            .contains { exif[$0] != nil }
+        let privateExif: [CFString] = [
+            kCGImagePropertyExifDateTimeOriginal, kCGImagePropertyExifDateTimeDigitized,
+            kCGImagePropertyExifSubsecTimeOriginal, kCGImagePropertyExifSubsecTimeDigitized,
+            kCGImagePropertyExifBodySerialNumber, kCGImagePropertyExifCameraOwnerName,
+            kCGImagePropertyExifLensMake, kCGImagePropertyExifLensModel, kCGImagePropertyExifLensSerialNumber,
+            kCGImagePropertyExifImageUniqueID, kCGImagePropertyExifUserComment, kCGImagePropertyExifMakerNote
+        ]
+        if privateExif.contains(where: { exif[$0] != nil }) { return true }
+
+        let png = found[kCGImagePropertyPNGDictionary] as? [CFString: Any] ?? [:]
+        let privatePNG: [CFString] = [
+            kCGImagePropertyPNGAuthor, kCGImagePropertyPNGComment, kCGImagePropertyPNGCopyright,
+            kCGImagePropertyPNGCreationTime, kCGImagePropertyPNGDescription, kCGImagePropertyPNGSoftware,
+            kCGImagePropertyPNGTitle
+        ]
+        if privatePNG.contains(where: { png[$0] != nil }) { return true }
+
+        if let xmp = CGImageSourceCopyMetadataAtIndex(source, 0, nil),
+           let tags = CGImageMetadataCopyTags(xmp) as? [CGImageMetadataTag] {
+            let privatePrefixes: Set<String> = ["dc", "xmp", "photoshop", "Iptc4xmpCore", "Iptc4xmpExt", "aux", "crs", "exifEX"]
+            let hasPrivateTag = tags.contains { tag in
+                guard let prefix = CGImageMetadataTagCopyPrefix(tag) as String? else { return false }
+                return privatePrefixes.contains(prefix)
+            }
+            if hasPrivateTag { return true }
+        }
+        return false
     }
 
     // MARK: - Several files in, one file out
 
     static func stitch(_ urls: [URL], direction: StitchDirection, in folder: URL) throws -> URL {
         guard urls.count > 1 else { throw ActionError.nothingToDo }
-        let images = try urls.map(uprightImage)
-        // Everything is scaled down to the smallest image, never up
-        let common = images.map { direction == .vertical ? $0.width : $0.height }.min() ?? 1
-        let sizes = images.map { image -> (width: Int, height: Int) in
-            let ratio = Double(common) / Double(direction == .vertical ? image.width : image.height)
-            return direction == .vertical
-                ? (common, max(1, Int((Double(image.height) * ratio).rounded())))
-                : (max(1, Int((Double(image.width) * ratio).rounded())), common)
-        }
-        let width = direction == .vertical ? common : sizes.map(\.width).reduce(0, +)
-        let height = direction == .vertical ? sizes.map(\.height).reduce(0, +) : common
-        guard max(width, height) <= maxStitchSide, width * height <= maxStitchPixels else { throw ActionError.tooLarge }
+        let headers = try urls.map(readHeader(of:))
+        let geometry = try stitchGeometry(
+            for: headers.map { ($0.width, $0.height) },
+            direction: direction
+        )
+        let hasAlpha = headers.contains(where: \.hasAlpha)
 
-        let space = images[0].colorSpace.flatMap { $0.model == .rgb && $0.supportsOutput ? $0 : nil }
-            ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        let hasAlpha = images.contains(where: \.hasTransparency)
-        guard let context = CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-            bitmapInfo: (hasAlpha ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast).rawValue
-        ) else { throw ActionError.tooLarge }
-        context.interpolationQuality = .high
-
+        var context: CGContext?
         var offset = 0
-        for (image, size) in zip(images, sizes) {
-            // Core Graphics counts from the bottom: the first image must end up on top
-            let origin = direction == .vertical
-                ? CGPoint(x: 0, y: height - offset - size.height)
-                : CGPoint(x: offset, y: 0)
-            context.draw(image, in: CGRect(origin: origin, size: CGSize(width: size.width, height: size.height)))
-            offset += direction == .vertical ? size.height : size.width
+        for (url, size) in zip(urls, geometry.tileSizes) {
+            try autoreleasepool {
+                let image = try uprightImage(url)
+                if context == nil {
+                    let space = image.colorSpace.flatMap { $0.model == .rgb && $0.supportsOutput ? $0 : nil }
+                        ?? CGColorSpace(name: CGColorSpace.sRGB)!
+                    guard let created = CGContext(
+                        data: nil,
+                        width: geometry.width,
+                        height: geometry.height,
+                        bitsPerComponent: 8,
+                        bytesPerRow: 0,
+                        space: space,
+                        bitmapInfo: (hasAlpha ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast).rawValue
+                    ) else { throw ActionError.tooLarge }
+                    created.interpolationQuality = .high
+                    context = created
+                }
+                guard let ctx = context else { throw ActionError.tooLarge }
+                // Core Graphics counts from the bottom: the first image must end up on top
+                let origin = direction == .vertical
+                    ? CGPoint(x: 0, y: geometry.height - offset - size.height)
+                    : CGPoint(x: offset, y: 0)
+                ctx.draw(image, in: CGRect(origin: origin, size: CGSize(width: size.width, height: size.height)))
+                offset += direction == .vertical ? size.height : size.width
+            }
         }
-        guard let result = context.makeImage() else { throw ActionError.tooLarge }
+        guard let result = context?.makeImage() else { throw ActionError.tooLarge }
         let format: ImageFormat = hasAlpha ? .png : .jpeg
         return try write(
             result, type: format.typeIdentifier, properties: [:], quality: 0.92,
@@ -153,7 +239,7 @@ enum ImageProcessor {
         )
     }
 
-    /// One page per image, long side as an A4 sheet, pixels kept at full resolution.
+    /// One page per image, long side as an A4 sheet, keeping opaque photos JPEG-compressed inside the PDF.
     static func makePDF(_ urls: [URL], in folder: URL) throws -> URL {
         guard !urls.isEmpty else { throw ActionError.nothingToDo }
         let target = FilePlacement.freeURL(in: folder, stem: urls.count == 1 ? urls[0].stem : "Images", ext: "pdf")
@@ -163,7 +249,7 @@ enum ImageProcessor {
         do {
             for url in urls {
                 try autoreleasepool {
-                    let image = try uprightImage(url)
+                    let image = try pdfDrawableImage(from: url)
                     let scale = 842.0 / Double(max(image.width, image.height))
                     var page = CGRect(x: 0, y: 0, width: Double(image.width) * scale, height: Double(image.height) * scale)
                     context.beginPage(mediaBox: &page)
@@ -178,6 +264,35 @@ enum ImageProcessor {
         }
         context.closePDF()
         return target
+    }
+
+    /// Returns a JPEG-backed `CGImage` for opaque images so `CGPDFContext` embeds compressed `/DCTDecode` streams
+    /// instead of raw uncompressed bitmaps (~10x smaller PDFs). Transparent images keep their alpha channel.
+    /// Always re-encoded, even from a JPEG: the original bytes would carry GPS and camera details into the PDF.
+    private static func pdfDrawableImage(from url: URL) throws -> CGImage {
+        let image = try uprightImage(url)
+        guard !image.hasTransparency else { return image }
+
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, ImageFormat.jpeg.typeIdentifier as CFString, 1, nil) else {
+            return image
+        }
+        let options: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 0.92,
+            kCGImageDestinationBackgroundColor: CGColor(gray: 1, alpha: 1)
+        ]
+        CGImageDestinationAddImage(dest, image, options as CFDictionary)
+        guard CGImageDestinationFinalize(dest),
+              let provider = CGDataProvider(data: data as CFData),
+              let compressed = CGImage(
+                  jpegDataProviderSource: provider,
+                  decode: nil,
+                  shouldInterpolate: true,
+                  intent: .defaultIntent
+              ) else {
+            return image
+        }
+        return compressed
     }
 
     // MARK: - Text recognition (on device)

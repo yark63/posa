@@ -100,9 +100,8 @@ struct GeometryAndIngesterTests {
         #expect(Tokens.Layout.pocketBackTop + Tokens.Layout.pocketBackHeight > Tokens.Layout.pocketFrontTop + Tokens.Layout.pocketMouthRadius)
         // Detail gallery: outer 26 - padding 12 == inner 14
         #expect(Tokens.Layout.detailCornerRadius - Tokens.Layout.detailPadding == Tokens.Layout.tileCornerRadius)
-        // Quick Action & Instant Action droplets share exact circular geometry
-        #expect(Tokens.Layout.dropletSize == Tokens.Layout.instantTargetSize)
-        #expect(Tokens.Layout.dropletSize == Tokens.Layout.quickActionPillHeight)
+        // Instant Action droplets preserve exact circular geometry and placement math
+        #expect(Tokens.Layout.instantTargetSize == Tokens.Layout.quickActionPillHeight)
         #expect(Tokens.Layout.lipActionChipSize >= 22)
     }
 

@@ -4,7 +4,7 @@ import Foundation
 /// Menu of a shelf, beside its pocket: three round gestures, then one action per line. The rest is on pages that open in place.
 /// Created on demand and released completely on close (0 MB idle RAM, 0% idle CPU).
 @MainActor
-final class ShelfActionPalettePanel: NSPanel {
+final class ShelfActionPalettePanel: GlassPopoverPanel {
     struct Callbacks {
         var onPerformAction: (FileAction) -> Void
         var onQuickLook: () -> Void
@@ -23,11 +23,9 @@ final class ShelfActionPalettePanel: NSPanel {
         var optionEntries: () -> [NSMenuItem]
     }
 
+    let shelfID: UUID
     private let content: PaletteRootView
     private var top: CGFloat = 0
-    private var globalClickMonitor: Any?
-    private var localKeyMonitor: Any?
-    private var onDismiss: (() -> Void)?
 
     init(
         shelf: Shelf,
@@ -37,24 +35,14 @@ final class ShelfActionPalettePanel: NSPanel {
         callbacks: Callbacks,
         onDismiss: @escaping () -> Void
     ) {
-        self.onDismiss = onDismiss
+        shelfID = shelf.id
         content = PaletteRootView(shelf: shelf, items: items, movesOnDragOut: movesOnDragOut, callbacks: callbacks)
         let width = Tokens.Layout.paletteWidth
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: width, height: 340),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
+            level: NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 2),
+            onDismiss: onDismiss
         )
-
-        isFloatingPanel = true
-        level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 2)
-        hidesOnDeactivate = false
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = true
-        isReleasedWhenClosed = false
 
         content.dismiss = { [weak self] in self?.dismiss() }
         content.onPageChange = { [weak self] in self?.fitPage() }
@@ -63,34 +51,9 @@ final class ShelfActionPalettePanel: NSPanel {
         installDismissMonitors()
     }
 
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-
-    func present() {
-        alphaValue = 0
-        orderFrontRegardless()
-        if Tokens.Motion.reduceMotion {
-            alphaValue = 1
-            return
-        }
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.14
-            ctx.timingFunction = Tokens.Motion.timingFunction()
-            animator().alphaValue = 1
-        }
-    }
-
-    func dismiss() {
-        removeMonitors()
-        orderOut(nil)
-        let cb = onDismiss
-        onDismiss = nil
-        cb?()
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { goBackOrDismiss(); return }
-        super.keyDown(with: event)
+    /// Escape: back to the first page, then out.
+    override func handleEscape() {
+        if !content.goBack() { dismiss() }
     }
 
     private func position(beside card: NSRect, size: NSSize) {
@@ -120,37 +83,6 @@ final class ShelfActionPalettePanel: NSPanel {
         let y = max(visible.minY + 10, min(top - height, visible.maxY - height - 10))
         setFrame(NSRect(x: frame.minX, y: y.rounded(), width: frame.width, height: height), display: true)
         invalidateShadow()
-    }
-
-    /// Escape: back to the first page, then out.
-    private func goBackOrDismiss() {
-        if !content.goBack() { dismiss() }
-    }
-
-    private func installDismissMonitors() {
-        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            MainActor.assumeIsolated { self?.dismiss() }
-        }
-        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
-            guard let self else { return event }
-            if event.type == .keyDown, event.keyCode == 53 {
-                self.goBackOrDismiss()
-                return nil
-            }
-            if event.type == .leftMouseDown || event.type == .rightMouseDown {
-                if event.window !== self {
-                    self.dismiss()
-                }
-            }
-            return event
-        }
-    }
-
-    private func removeMonitors() {
-        if let globalClickMonitor { NSEvent.removeMonitor(globalClickMonitor) }
-        if let localKeyMonitor { NSEvent.removeMonitor(localKeyMonitor) }
-        globalClickMonitor = nil
-        localKeyMonitor = nil
     }
 }
 

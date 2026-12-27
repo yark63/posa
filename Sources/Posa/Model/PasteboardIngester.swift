@@ -82,18 +82,22 @@ public enum PasteboardIngester {
         }
 
         // 3. Raw images (screenshots copied to clipboard, dragged web images without file URL)
-        // Written once to a managed temp PNG so RAM stays ~0 MB and Quick Look / AirDrop work natively.
-        if let pngData = pasteboard.data(forType: .png) {
-            if let fileURL = writeTempData(pngData, extension: "png", prefix: "Capture", directory: tempDirectory) {
-                return [ShelfItem.fromFileURL(fileURL, isManagedTemporary: true)]
-            }
-        } else if let tiffData = pasteboard.data(forType: .tiff),
-                  let bitmap = NSBitmapImageRep(data: tiffData),
-                  let pngData = bitmap.representation(using: .png, properties: [:]) {
-            if let fileURL = writeTempData(pngData, extension: "png", prefix: "Image", directory: tempDirectory) {
-                return [ShelfItem.fromFileURL(fileURL, isManagedTemporary: true)]
+        // Written once to managed temp PNGs so RAM stays ~0 MB and Quick Look / AirDrop work natively.
+        var rawImages: [ShelfItem] = []
+        for pbItem in pasteboard.pasteboardItems ?? [] {
+            if let pngData = pbItem.data(forType: .png) {
+                if let fileURL = writeTempData(pngData, extension: "png", prefix: "Capture", directory: tempDirectory) {
+                    rawImages.append(ShelfItem.fromFileURL(fileURL, isManagedTemporary: true))
+                }
+            } else if let tiffData = pbItem.data(forType: .tiff),
+                      let bitmap = NSBitmapImageRep(data: tiffData),
+                      let pngData = bitmap.representation(using: .png, properties: [:]) {
+                if let fileURL = writeTempData(pngData, extension: "png", prefix: "Image", directory: tempDirectory) {
+                    rawImages.append(ShelfItem.fromFileURL(fileURL, isManagedTemporary: true))
+                }
             }
         }
+        if !rawImages.isEmpty { return rawImages }
 
         // 4. Plain text snippets (detecting bare http/https URLs cleanly)
         if let text = pasteboard.string(forType: .string) {
@@ -155,11 +159,16 @@ public enum PasteboardIngester {
         directory: URL
     ) -> URL? {
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
             let stamp = shortTimestamp()
             let unique = String(UUID().uuidString.prefix(4)).lowercased()
             let fileURL = directory.appendingPathComponent("\(prefix)-\(stamp)-\(unique).\(ext)")
             try data.write(to: fileURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
             return fileURL
         } catch {
             return nil

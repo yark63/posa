@@ -37,13 +37,38 @@ public final class GlobalHotKeyManager {
         }
     }
 
+    private final class Registration: @unchecked Sendable {
+        weak var manager: GlobalHotKeyManager?
+        var hotKeyRefs: [EventHotKeyRef] = []
+        var eventHandlerRef: EventHandlerRef?
+
+        init(_ manager: GlobalHotKeyManager) { self.manager = manager }
+
+        func unregister() {
+            for ref in hotKeyRefs { UnregisterEventHotKey(ref) }
+            hotKeyRefs.removeAll(keepingCapacity: false)
+            if let ref = eventHandlerRef {
+                RemoveEventHandler(ref)
+                eventHandlerRef = nil
+            }
+        }
+    }
+
     private static let signature: OSType = 0x504F5341 // 'POSA'
-    private var hotKeyRefs: [EventHotKeyRef?] = []
-    private var eventHandlerRef: EventHandlerRef?
+    nonisolated(unsafe) private var registration: Registration?
 
     public var onAction: ((Action) -> Void)?
 
     public init() {}
+
+    deinit {
+        guard let registration else { return }
+        if Thread.isMainThread {
+            registration.unregister()
+        } else {
+            DispatchQueue.main.async { registration.unregister() }
+        }
+    }
 
     public func register(_ combos: [Action: KeyCombo]) {
         unregisterAll()
@@ -54,7 +79,9 @@ public final class GlobalHotKeyManager {
             eventKind: UInt32(kEventHotKeyPressed)
         )
 
-        let selfPointer = Unmanaged.passUnretained(self).toOpaque()
+        let reg = Registration(self)
+        let userData = Unmanaged.passUnretained(reg).toOpaque()
+        var handlerRef: EventHandlerRef?
         let status = InstallEventHandler(
             GetApplicationEventTarget(),
             { _, eventRef, userData -> OSStatus in
@@ -75,40 +102,33 @@ public final class GlobalHotKeyManager {
                     return OSStatus(eventNotHandledErr)
                 }
 
-                let manager = Unmanaged<GlobalHotKeyManager>.fromOpaque(userData).takeUnretainedValue()
+                let reg = Unmanaged<Registration>.fromOpaque(userData).takeUnretainedValue()
                 Task { @MainActor in
-                    manager.onAction?(action)
+                    reg.manager?.onAction?(action)
                 }
                 return noErr
             },
             1,
             &eventType,
-            selfPointer,
-            &eventHandlerRef
+            userData,
+            &handlerRef
         )
 
         guard status == noErr else { return }
+        reg.eventHandlerRef = handlerRef
+        registration = reg
 
         for (action, combo) in combos {
-            register(action: action, keyCode: combo.keyCode, modifiers: combo.modifiers)
+            register(action: action, keyCode: combo.keyCode, modifiers: combo.modifiers, into: reg)
         }
     }
 
     public func unregisterAll() {
-        for ref in hotKeyRefs {
-            if let ref {
-                UnregisterEventHotKey(ref)
-            }
-        }
-        hotKeyRefs.removeAll(keepingCapacity: false)
-
-        if let eventHandlerRef {
-            RemoveEventHandler(eventHandlerRef)
-            self.eventHandlerRef = nil
-        }
+        registration?.unregister()
+        registration = nil
     }
 
-    private func register(action: Action, keyCode: UInt32, modifiers: UInt32) {
+    private func register(action: Action, keyCode: UInt32, modifiers: UInt32, into reg: Registration) {
         var ref: EventHotKeyRef?
         let id = EventHotKeyID(signature: Self.signature, id: action.rawValue)
         let status = RegisterEventHotKey(
@@ -119,8 +139,8 @@ public final class GlobalHotKeyManager {
             0,
             &ref
         )
-        if status == noErr {
-            hotKeyRefs.append(ref)
+        if status == noErr, let ref {
+            reg.hotKeyRefs.append(ref)
         }
     }
 }

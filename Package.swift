@@ -32,7 +32,7 @@ let package = Package(
             name: "Posa",
             dependencies: ["PosaCore"],
             path: "Sources/Posa/App",
-            exclude: ["AppDelegate.swift"],
+            exclude: ["AppDelegate.swift", "ShelfWindowCoordinator.swift", "ExternalInputRouter.swift"],
             sources: ["main.swift", "PosaIntents.swift"]
         ),
         .testTarget(

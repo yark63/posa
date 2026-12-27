@@ -313,3 +313,143 @@ private final class GuidePocketView: NSView {
         }
     }
 }
+
+// MARK: - Guide Card & Ground Views
+
+/// Ground of the guide.
+@MainActor
+final class SettingsPaneView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        applyColor()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyColor() }
+
+    private func applyColor() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = Tokens.Color.prefsPaneBackground.cgColor
+        }
+    }
+}
+
+/// Name on the left, native switch on the right. The whole line answers the click.
+@MainActor
+final class SettingsSwitchRow: NSView {
+    private let control = NSSwitch()
+    private let onChange: (Bool) -> Void
+
+    init(title: String, isOn: Bool, onChange: @escaping (Bool) -> Void) {
+        self.onChange = onChange
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 12.5)
+        label.textColor = Tokens.Color.inkPrimary
+        control.controlSize = .small
+        control.state = isOn ? .on : .off
+        control.target = self
+        control.action = #selector(changed)
+        control.setAccessibilityLabel(title)
+        for view in [label, control] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 22),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: control.leadingAnchor, constant: -12),
+            control.trailingAnchor.constraint(equalTo: trailingAnchor),
+            control.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { control.performClick(nil) }
+    }
+
+    @objc private func changed() { onChange(control.state == .on) }
+}
+
+@MainActor
+final class SettingsCardView: NSView {
+    private var dividers: [NSView] = []
+
+    init(rows: [NSView]) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 12
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1.0
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14)
+        ])
+
+        for (index, row) in rows.enumerated() {
+            let wrapper = NSView()
+            wrapper.translatesAutoresizingMaskIntoConstraints = false
+            row.translatesAutoresizingMaskIntoConstraints = false
+            wrapper.addSubview(row)
+            NSLayoutConstraint.activate([
+                row.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 7),
+                row.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -7),
+                row.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor)
+            ])
+            stack.addArrangedSubview(wrapper)
+            wrapper.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+            if index < rows.count - 1 {
+                let line = NSView()
+                line.wantsLayer = true
+                line.translatesAutoresizingMaskIntoConstraints = false
+                line.heightAnchor.constraint(equalToConstant: 1).isActive = true
+                stack.addArrangedSubview(line)
+                line.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+                dividers.append(line)
+            }
+        }
+        applyColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) not supported")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = Tokens.Color.prefsCardBackground.cgColor
+            layer?.borderColor = Tokens.Color.prefsCardBorder.cgColor
+            for line in dividers {
+                line.layer?.backgroundColor = Tokens.Color.prefsCardBorder.cgColor
+            }
+        }
+    }
+}

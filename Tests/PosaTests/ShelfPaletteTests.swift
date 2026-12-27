@@ -96,4 +96,23 @@ struct ShelfPaletteTests {
             try await press("Retour, \(page)", in: panel)
         }
     }
+
+    @Test func typedPaletteExcludesFirstPageActionsAndAdaptsStitchToImageCount() {
+        let singleShelf = store.createShelf(items: [items[0]])
+        let singleOtherTitles = Set(actions.paletteOthers(for: singleShelf.id, items: [items[0]]) { nil }.map(\.title))
+        #expect(!singleOtherTitles.contains("Coup d'œil"))
+        #expect(!singleOtherTitles.contains("Copier"))
+        #expect(!singleOtherTitles.contains("Copier vers…"))
+        #expect(!singleOtherTitles.contains(FileAction.zip.label))
+        #expect(!singleOtherTitles.contains("Images"))
+        #expect(!singleOtherTitles.contains("Mes actions"))
+
+        let singleImageTitles = Set(actions.paletteImages(for: singleShelf.id, items: [items[0]]).map(\.title))
+        #expect(singleImageTitles.contains("Réduire la taille"))
+        #expect(!singleImageTitles.contains("Assembler"))
+
+        let multiShelf = store.createShelf(items: items)
+        let multiImageTitles = Set(actions.paletteImages(for: multiShelf.id, items: items).map(\.title))
+        #expect(multiImageTitles.contains("Assembler"))
+    }
 }

@@ -180,12 +180,13 @@ public final class ShelfStore {
     /// Creates a new shelf, deduplicating initial items.
     @discardableResult
     public func createShelf(
+        id: UUID = UUID(),
         items: [ShelfItem] = [],
         presentation: ShelfPresentation = .floating,
         name: String? = nil,
         sortOrder: ShelfSort = .dateAdded
     ) -> Shelf {
-        var shelf = Shelf(items: deduplicate(items), presentation: presentation)
+        var shelf = Shelf(id: id, items: deduplicate(items), presentation: presentation)
         shelf.customName = name
         shelf.sortOrder = sortOrder
         if sortOrder != .dateAdded { shelf.items = sortOrder.sorted(shelf.items) }

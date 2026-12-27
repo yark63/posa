@@ -173,6 +173,42 @@ struct FileActionTests {
         }
     }
 
+    @Test("Removing metadata also detects and strips PNG text, software, digitized date and lens serial")
+    func removesExtendedPrivateMetadata() throws {
+        try withFolder { root in
+            let png = try image("note.png", 64, 32, in: root, type: "public.png", properties: [
+                kCGImagePropertyPNGDictionary: [
+                    kCGImagePropertyPNGAuthor: "Alice",
+                    kCGImagePropertyPNGSoftware: "MonApp 1.0",
+                    kCGImagePropertyPNGDescription: "confidentiel"
+                ]
+            ])
+            #expect(ImageProcessor.hasPrivateMetadata(png))
+            let cleanedPNG = try ImageProcessor.removeMetadata(png, in: root)
+            #expect(!ImageProcessor.hasPrivateMetadata(cleanedPNG))
+            let rawPNG = try Data(contentsOf: cleanedPNG)
+            for word in ["Alice", "MonApp", "confidentiel"] { #expect(rawPNG.range(of: Data(word.utf8)) == nil) }
+
+            let jpg = try image("appareil.jpg", 64, 32, in: root, type: "public.jpeg", properties: [
+                kCGImagePropertyTIFFDictionary: [
+                    kCGImagePropertyTIFFSoftware: "CapturePro",
+                    kCGImagePropertyTIFFHostComputer: "Mac-Pro-Perso"
+                ],
+                kCGImagePropertyExifDictionary: [
+                    kCGImagePropertyExifDateTimeDigitized: "2026:12:26 11:00:00",
+                    kCGImagePropertyExifLensSerialNumber: "SN-998877"
+                ]
+            ])
+            #expect(ImageProcessor.hasPrivateMetadata(jpg))
+            let cleanedJPG = try ImageProcessor.removeMetadata(jpg, in: root)
+            #expect(!ImageProcessor.hasPrivateMetadata(cleanedJPG))
+            let rawJPG = try Data(contentsOf: cleanedJPG)
+            for word in ["CapturePro", "Mac-Pro-Perso", "2026:12:26", "SN-998877"] {
+                #expect(rawJPG.range(of: Data(word.utf8)) == nil)
+            }
+        }
+    }
+
     @Test("Stitches in order without upscaling, and makes a PDF with one page per image")
     func stitchesAndMakesPDF() throws {
         try withFolder { root in
@@ -190,6 +226,53 @@ struct FileActionTests {
             #expect(document.pageCount == 2)
             #expect(document.page(at: 1)?.bounds(for: .mediaBox).size == CGSize(width: 842, height: 421))
             #expect(throws: ActionError.nothingToDo) { try FileActionRunner.run(.stitch(.vertical), on: [dark], workspace: root) }
+        }
+    }
+
+    @Test("Stitch pre-validates dimensions before decoding and PDF keeps JPEG photos compressed")
+    func stitchPreValidatesAndPDFCompressesPhotos() throws {
+        // Header geometry check rejects huge total dimensions immediately without decoding bitmaps
+        let huge = Array(repeating: (width: 10_000, height: 10_000), count: 4)
+        #expect(throws: ActionError.tooLarge) {
+            try ImageProcessor.stitchGeometry(for: huge, direction: .vertical)
+        }
+
+        try withFolder { root in
+            // Detailed 1200x900 photo: raw uncompressed RGB would be ~3.2 MB, JPEG is tiny
+            let photo = try image("paysage.jpg", 1200, 900, in: root, type: "public.jpeg", text: "Posa PDF test 1234567890")
+            let jpgBytes = try photo.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            let pdf = try ImageProcessor.makePDF([photo], in: root)
+            let pdfBytes = try pdf.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            let doc = try #require(PDFDocument(url: pdf))
+            #expect(doc.pageCount == 1)
+            // With DCTDecode passthrough, the PDF stays close to the JPEG size instead of ~10x raw RGB
+            #expect(pdfBytes < max(jpgBytes * 2, jpgBytes + 16_384))
+            #expect(pdfBytes < 500_000)
+        }
+    }
+
+    @Test("A PDF made from a photo carries no place, camera or comment")
+    func pdfLeavesPrivateDetailsOut() throws {
+        try withFolder { root in
+            let photo = try image("photo.jpg", 400, 300, in: root, properties: [
+                kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 45.7, kCGImagePropertyGPSLatitudeRef: "N"],
+                kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFModel: "POSACAMERA"],
+                kCGImagePropertyExifDictionary: [kCGImagePropertyExifUserComment: "POSACOMMENT"]
+            ])
+            #expect(try Data(contentsOf: photo).range(of: Data("POSACAMERA".utf8)) != nil)
+            let pdf = try Data(contentsOf: ImageProcessor.makePDF([photo], in: root))
+            #expect(pdf.range(of: Data("DCTDecode".utf8)) != nil)
+            for secret in ["POSACAMERA", "POSACOMMENT"] { #expect(pdf.range(of: Data(secret.utf8)) == nil) }
+
+            // Every picture embedded in the PDF is checked for a place, whatever its encoding
+            var start = pdf.startIndex
+            while let found = pdf.range(of: Data([0xFF, 0xD8, 0xFF]), in: start..<pdf.endIndex) {
+                let source = try #require(CGImageSourceCreateWithData(pdf[found.lowerBound...] as CFData, nil))
+                let details = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+                #expect(details?[kCGImagePropertyPixelWidth] != nil && details?[kCGImagePropertyGPSDictionary] == nil)
+                start = found.upperBound
+            }
+            #expect(start > pdf.startIndex)
         }
     }
 

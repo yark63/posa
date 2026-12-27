@@ -132,6 +132,214 @@ struct AuditFixesTests {
         board.writeObjects([URL(filePath: "\(posaFolder)/Actions/1/a.zip") as NSURL, URL(filePath: "/tmp/b.txt") as NSURL])
         #expect(PasteboardIngester.extractItems(from: board).map { $0.managedTemporaryURL != nil } == [true, false])
     }
+
+    @Test func folderWatcherCleansUpOnDeinitWithoutStop() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "posa-watcher-deinit-\(UUID().uuidString)")
+        let sub = folder.appending(path: "sub")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        var fired = false
+        weak var weakStreamWatcher: FolderWatcher?
+        weak var weakFlatWatcher: FolderWatcher?
+        do {
+            let streamWatcher = try #require(FolderWatcher(folder: folder, includesSubfolders: true, settleDelay: .milliseconds(30)) { _ in
+                fired = true
+            })
+            let flatWatcher = try #require(FolderWatcher(folder: folder, includesSubfolders: false, settleDelay: .milliseconds(30)) { _ in
+                fired = true
+            })
+            weakStreamWatcher = streamWatcher
+            weakFlatWatcher = flatWatcher
+        }
+        #expect(weakStreamWatcher == nil && weakFlatWatcher == nil)
+
+        try Data("x".utf8).write(to: sub.appending(path: "late.txt"))
+        try Data("y".utf8).write(to: folder.appending(path: "late2.txt"))
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(!fired)
+    }
+
+    @Test func hotKeyManagerUnregistersOnDeinitWithoutExplicitCall() {
+        let combo = KeyCombo(keyCode: 111, modifiers: 0x100 | 0x200 | 0x800) // F12 + Cmd+Shift+Opt
+        weak var weakManager: GlobalHotKeyManager?
+        do {
+            let manager = GlobalHotKeyManager()
+            manager.register([.newFloatingShelf: combo])
+            weakManager = manager
+        }
+        #expect(weakManager == nil)
+        let second = GlobalHotKeyManager()
+        second.register([.newFloatingShelf: combo])
+        second.unregisterAll()
+    }
+
+    @Test func glassPopoverPanelDismissesOnceAndCleansUpOnDeinit() {
+        _ = NSApplication.shared
+        var dismissed = 0
+        autoreleasepool {
+            let panel = GlassPopoverPanel(
+                contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
+                level: .floating,
+                onDismiss: { dismissed += 1 }
+            )
+            panel.installDismissMonitors()
+            #expect(panel.hasActiveMonitors)
+            panel.dismiss()
+            #expect(!panel.hasActiveMonitors)
+            panel.dismiss()
+            panel.close()
+        }
+        #expect(dismissed == 1)
+    }
+
+    @Test func closedPocketBuildsDetailTilesLazilyAndReleasesThemOnCollapse() {
+        _ = NSApplication.shared
+        let items = (0..<120).map {
+            ShelfItem(kind: .webURL(url: URL(string: "https://example.com/\($0)")!, title: nil), displayName: "Lien \($0)", byteSize: 0)
+        }
+        let shelf = Shelf(items: items)
+        let card = FrostedSquareCardView(shelf: shelf)
+        card.update(with: shelf, isDetailExpanded: false, selectedIndex: 0)
+        #expect(card.builtTileCount == 0)
+
+        card.prepareForDetailTransition(with: shelf, isDetailExpanded: true, selectedIndex: 0)
+        #expect(card.builtTileCount == 120)
+
+        card.finalizeDetailVisibility(isDetailExpanded: false)
+        #expect(card.builtTileCount == 0)
+    }
+
+    @Test func detailTileHoverFocusAllowsOnlyOneHoveredTileAtATime() {
+        _ = NSApplication.shared
+        let a = ShelfItem(kind: .webURL(url: URL(string: "https://example.com/a")!, title: nil), displayName: "A", byteSize: 0)
+        let b = ShelfItem(kind: .webURL(url: URL(string: "https://example.com/b")!, title: nil), displayName: "B", byteSize: 0)
+        let tileA = ShelfDetailTileView(frame: NSRect(x: 0, y: 0, width: 64, height: 64), item: a, isSelected: false, isList: false, scale: 2)
+        let tileB = ShelfDetailTileView(frame: NSRect(x: 70, y: 0, width: 64, height: 64), item: b, isSelected: false, isList: false, scale: 2)
+
+        tileA.mouseEntered(with: NSEvent())
+        #expect(tileA.isHovered && !tileB.isHovered)
+        tileB.mouseEntered(with: NSEvent())
+        #expect(!tileA.isHovered && tileB.isHovered)
+        HoverFocus.recheck()
+        #expect(!tileA.isHovered && !tileB.isHovered)
+    }
+
+    @Test func folderWatcherReportsFilesArrivingDuringTheFirstScan() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "posa-watcher-start-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("ancien".utf8).write(to: folder.appending(path: "ancien.txt"))
+        try await Task.sleep(for: .milliseconds(50))
+
+        var reported: [String] = []
+        let watcher = try #require(FolderWatcher(folder: folder, includesSubfolders: true, settleDelay: .milliseconds(40)) { urls in
+            reported += urls.map(\.lastPathComponent)
+        })
+        defer { watcher.stop() }
+        // Written before the main actor is released, so before the first scan is remembered
+        try Data("neuf".utf8).write(to: folder.appending(path: "neuf.txt"))
+        for _ in 0..<60 where reported.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(reported == ["neuf.txt"])
+    }
+
+    @Test func folderWatcherDoesNotReportPreExistingFilesBeyondCapWhenEarlierFileDeleted() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "posa-watcher-cap-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        // Create 8 pre-existing files backdated in the past so they precede watcher start
+        let past = Date().addingTimeInterval(-3600)
+        var existing: [URL] = []
+        for idx in 0..<8 {
+            let file = folder.appending(path: "old-\(idx).txt")
+            try Data("old-\(idx)".utf8).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: past, .creationDate: past], ofItemAtPath: file.path)
+            existing.append(file)
+        }
+
+        // Wait a tiny beat so watcher.startedAt is strictly newer than the pre-existing files' addedToDirectoryDate
+        try await Task.sleep(for: .milliseconds(50))
+
+        var reported: [String] = []
+        let watcher = try #require(FolderWatcher(
+            folder: folder,
+            includesSubfolders: false,
+            settleDelay: .milliseconds(40),
+            maxEntries: 5
+        ) { urls in
+            reported += urls.map(\.lastPathComponent)
+        })
+        defer { watcher.stop() }
+
+        // Deleting an earlier file shifts old files #6..#8 into the cap window: none of them should be reported
+        try FileManager.default.removeItem(at: existing[0])
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(reported.isEmpty)
+    }
+
+    @Test func pasteboardIngesterExtractsAllRawImagesWhenMultipleAreCopied() throws {
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+        pb.clearContents()
+
+        func tinyPNG() throws -> Data {
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0
+            ))
+            return try #require(rep.representation(using: .png, properties: [:]))
+        }
+
+        let item1 = NSPasteboardItem()
+        item1.setData(try tinyPNG(), forType: .png)
+        let item2 = NSPasteboardItem()
+        item2.setData(try tinyPNG(), forType: .png)
+        #expect(pb.writeObjects([item1, item2]))
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "posa-multi-img-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let extracted = PasteboardIngester.extractItems(from: pb, tempDirectory: tempDir)
+        #expect(extracted.count == 2)
+        for item in extracted {
+            #expect(item.managedTemporaryURL != nil)
+        }
+    }
+
+    @Test func watchedFolderCapsSeparateShelvesAtFivePerBurst() {
+        let makeItems: (Int) -> [ShelfItem] = { count in
+            (0..<count).map {
+                ShelfItem.fromFileURL(URL(filePath: "/tmp/posa-burst-\($0).txt"))
+            }
+        }
+        #expect(AppDelegate.watchedFolderBatches(for: makeItems(3), separateShelves: true).count == 3)
+        #expect(AppDelegate.watchedFolderBatches(for: makeItems(5), separateShelves: true).count == 5)
+        let burst = AppDelegate.watchedFolderBatches(for: makeItems(20), separateShelves: true)
+        #expect(burst.count == 1)
+        #expect(burst[0].count == 20)
+    }
+
+    @Test func settingsResultsFolderMenuOffersDirectChangeWhenAlreadySet() {
+        _ = NSApplication.shared
+        let prefs = PreferencesStore(defaults: makeTestDefaults())
+        prefs.resultsFolder = URL(filePath: "/tmp/MesResultats")
+        let controller = PreferencesWindowController(preferences: prefs, onRecordingShortcut: { _ in }, onClose: {})
+        controller.select(.actions)
+        func popups(in view: NSView) -> [NSPopUpButton] {
+            var found: [NSPopUpButton] = []
+            if let popup = view as? NSPopUpButton { found.append(popup) }
+            for sub in view.subviews { found += popups(in: sub) }
+            return found
+        }
+        let allPopups = popups(in: controller.window!.contentView!)
+        let resultsPopup = allPopups.first { $0.itemTitles.contains("Tant que Posa est ouvert") }
+        #expect(resultsPopup != nil)
+        #expect(resultsPopup?.itemTitles.contains("Dans « MesResultats »") == true)
+        #expect(resultsPopup?.itemTitles.contains("Autre dossier…") == true)
+        controller.close()
+    }
 }
 
 private final class FakeDrag: NSObject, NSDraggingInfo {

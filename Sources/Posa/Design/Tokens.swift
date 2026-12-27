@@ -79,39 +79,12 @@ public enum Tokens {
             }
         }
 
-        /// Rear Z-depth card 1 backing (paper-bright peek behind front preview).
-        public static let stackRearCardPrimary = NSColor(name: nil) { appearance in
-            if appearance.isDark {
-                return NSColor(white: 0.88, alpha: 0.88)
-            } else {
-                return NSColor(white: 0.99, alpha: 0.94)
-            }
-        }
-
-        /// Rear Z-depth card 2 backing (cool glass peek behind card 1).
-        public static let stackRearCardSecondary = NSColor(name: nil) { appearance in
-            if appearance.isDark {
-                return NSColor(srgbRed: 50.0 / 255.0, green: 68.0 / 255.0, blue: 94.0 / 255.0, alpha: 0.78)
-            } else {
-                return NSColor(srgbRed: 218.0 / 255.0, green: 232.0 / 255.0, blue: 250.0 / 255.0, alpha: 0.86)
-            }
-        }
-
         /// Subtle top-edge inner specular sheen on Liquid Glass surfaces.
         public static let glassTopHighlight = NSColor(name: nil) { appearance in
             if appearance.isDark {
                 return NSColor(white: 1.0, alpha: 0.24)
             } else {
                 return NSColor(white: 1.0, alpha: 0.94)
-            }
-        }
-
-        /// Subtle bottom-edge inner catchlight on Liquid Glass surfaces.
-        public static let glassBottomCatchlight = NSColor(name: nil) { appearance in
-            if appearance.isDark {
-                return NSColor(white: 1.0, alpha: 0.08)
-            } else {
-                return NSColor(white: 1.0, alpha: 0.42)
             }
         }
 
@@ -157,15 +130,6 @@ public enum Tokens {
                 return NSColor(white: 1.0, alpha: 0.08)
             } else {
                 return NSColor(white: 1.0, alpha: 0.58)
-            }
-        }
-
-        /// Subtle border around nested cards inside Liquid Glass popovers.
-        public static let glassCardBorder = NSColor(name: nil) { appearance in
-            if appearance.isDark {
-                return NSColor(white: 1.0, alpha: 0.13)
-            } else {
-                return NSColor(white: 1.0, alpha: 0.78)
             }
         }
 
@@ -399,9 +363,7 @@ public enum Tokens {
         public static let listGap: CGFloat = 2
         public static let listThumbSize: CGFloat = 26
 
-        // Curved Glass Droplets (both Quick Actions & Drag Instant Actions): 4 × 34 + 3 × 7 = 157 pt
-        public static let dropletSize: CGFloat = 34           // exact 1:1 true circle
-        public static let dropletGap: CGFloat = 7
+        // Curved Glass Droplets (Drag Instant Actions): 4 × 34 + 3 × 7 = 157 pt
         public static let dropletArcLift: CGFloat = 2.5       // subtle organic curve on inner droplets
         public static let instantTargetSize: CGFloat = 34
         public static let instantTargetGap: CGFloat = 7
@@ -516,31 +478,10 @@ public enum Tokens {
             CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
         }
 
-        /// Critically-damped GPU spring for 120 Hz ProMotion tactile feedback (zero bounce, silky settle).
-        public static func spring(
-            keyPath: String,
-            stiffness: CGFloat = 340,
-            damping: CGFloat = 30,
-            mass: CGFloat = 1.0
-        ) -> CASpringAnimation {
-            let anim = CASpringAnimation(keyPath: keyPath)
-            anim.stiffness = stiffness
-            anim.damping = damping
-            anim.mass = mass
-            anim.initialVelocity = 0
-            anim.duration = anim.settlingDuration
-            return anim
-        }
-
         /// Fast tactile response (hover, press, drag lift): 120 ms.
         public static let responseDuration: TimeInterval = 0.12
         /// Arrival / expansion transition (open shelf, droplets bloom, detail morph, notch expand): 200 ms.
         public static let duration: TimeInterval = 0.20
-        /// Departure transition (close shelf, collapse droplets): 130 ms (leaving is faster than arriving).
-        public static let exitDuration: TimeInterval = 0.13
-
-        public static let floatingInitialScale: CGFloat = 0.94
-        public static let dragHoverScale: CGFloat = 1.035
 
         @MainActor
         public static var reduceMotion: Bool {
@@ -555,11 +496,6 @@ public enum Tokens {
         @MainActor
         public static var effectiveResponseDuration: TimeInterval {
             reduceMotion ? 0.0 : responseDuration
-        }
-
-        @MainActor
-        public static var effectiveExitDuration: TimeInterval {
-            reduceMotion ? 0.0 : exitDuration
         }
     }
 }

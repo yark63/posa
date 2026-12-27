@@ -171,7 +171,7 @@ public final class StatusBarController: NSObject {
 // MARK: - Liquid Glass Top Menu Bar Popover
 
 @MainActor
-final class StatusBarPopoverPanel: NSPanel {
+final class StatusBarPopoverPanel: GlassPopoverPanel {
     struct Callbacks {
         var onNewShelf: () -> Void
         var onClipboard: () -> Void
@@ -186,10 +186,6 @@ final class StatusBarPopoverPanel: NSPanel {
         var onQuit: () -> Void
     }
 
-    private var globalMonitor: Any?
-    private var localMonitor: Any?
-    private var onDismiss: (() -> Void)?
-
     init(
         anchorRect: NSRect,
         canUndo: Bool,
@@ -201,22 +197,11 @@ final class StatusBarPopoverPanel: NSPanel {
         callbacks: Callbacks,
         onDismiss: @escaping () -> Void
     ) {
-        self.onDismiss = onDismiss
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: Tokens.Layout.menuWidth, height: 320),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
+            level: NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1),
+            onDismiss: onDismiss
         )
-
-        isFloatingPanel = true
-        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
-        hidesOnDeactivate = false
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = true
-        isReleasedWhenClosed = false
 
         let root = StatusBarPopoverRootView(
             canUndo: canUndo,
@@ -233,37 +218,7 @@ final class StatusBarPopoverPanel: NSPanel {
         contentView = root
 
         position(below: anchorRect, size: NSSize(width: Tokens.Layout.menuWidth, height: height))
-        installMonitors()
-    }
-
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-
-    func present() {
-        alphaValue = 0
-        orderFrontRegardless()
-        if Tokens.Motion.reduceMotion {
-            alphaValue = 1
-            return
-        }
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.14
-            ctx.timingFunction = Tokens.Motion.timingFunction()
-            animator().alphaValue = 1
-        }
-    }
-
-    func dismiss() {
-        removeMonitors()
-        orderOut(nil)
-        let cb = onDismiss
-        onDismiss = nil
-        cb?()
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { dismiss(); return }
-        super.keyDown(with: event)
+        installDismissMonitors()
     }
 
     private func position(below anchor: NSRect, size: NSSize) {
@@ -273,30 +228,6 @@ final class StatusBarPopoverPanel: NSPanel {
         let x = max(visible.minX + 8, min(idealX, visible.maxX - size.width - 8))
         let y = min(anchor.minY - 6, visible.maxY - 6) - size.height
         setFrame(NSRect(x: x.rounded(), y: max(visible.minY + 8, y.rounded()), width: size.width, height: size.height), display: false)
-    }
-
-    private func installMonitors() {
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            MainActor.assumeIsolated { self?.dismiss() }
-        }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
-            guard let self else { return event }
-            if event.type == .keyDown, event.keyCode == 53 {
-                self.dismiss()
-                return nil
-            }
-            if (event.type == .leftMouseDown || event.type == .rightMouseDown), event.window !== self {
-                self.dismiss()
-            }
-            return event
-        }
-    }
-
-    private func removeMonitors() {
-        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
-        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
-        globalMonitor = nil
-        localMonitor = nil
     }
 }
 

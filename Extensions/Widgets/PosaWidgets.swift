@@ -16,9 +16,20 @@ struct PosaWidgets: WidgetBundle {
 
 // MARK: - Recent shelves
 
+/// Drops one unreadable element instead of losing the whole list (matches `RecentShelvesArchive`).
+private struct Lossy<Value: Decodable>: Decodable {
+    let value: Value?
+
+    init(from decoder: Decoder) throws {
+        value = try? decoder.singleValueContainer().decode(Value.self)
+    }
+}
+
 /// The few fields of Posa's recent list that the widget shows. The list is only read, never written.
 struct RecentShelf: Decodable, Identifiable {
     struct Item: Decodable { let name: String }
+
+    private enum CodingKeys: String, CodingKey { case id, items, closedAt, name, pinned }
 
     let id: UUID
     let items: [Item]
@@ -26,15 +37,29 @@ struct RecentShelf: Decodable, Identifiable {
     let name: String?
     let pinned: Bool?
 
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        items = (try values.decode([Lossy<Item>].self, forKey: .items)).compactMap(\.value)
+        closedAt = (try? values.decodeIfPresent(Date.self, forKey: .closedAt)) ?? nil
+        name = (try? values.decodeIfPresent(String.self, forKey: .name)) ?? nil
+        pinned = (try? values.decodeIfPresent(Bool.self, forKey: .pinned)) ?? nil
+    }
+
     var title: String { name ?? (items.count == 1 ? items[0].name : "\(items.count) éléments") }
+
+    static func decode(from data: Data) -> [RecentShelf] {
+        guard let decoded = try? JSONDecoder().decode([Lossy<RecentShelf>].self, from: data) else { return [] }
+        let latest = Array(decoded.compactMap(\.value).filter { !$0.items.isEmpty }.reversed())
+        return latest.filter { $0.pinned == true } + latest.filter { $0.pinned != true }
+    }
 
     static func load() -> [RecentShelf] {
         // Inside the sandbox, the usual folders point to the widget's own container
         guard let home = getpwuid(getuid())?.pointee.pw_dir else { return [] }
         let file = URL(fileURLWithPath: String(cString: home)).appending(path: "Library/Application Support/Posa/recent-shelves.json")
-        guard let data = try? Data(contentsOf: file), let shelves = try? JSONDecoder().decode([RecentShelf].self, from: data) else { return [] }
-        let latest = Array(shelves.reversed())
-        return latest.filter { $0.pinned == true } + latest.filter { $0.pinned != true }
+        guard let data = try? Data(contentsOf: file) else { return [] }
+        return decode(from: data)
     }
 }
 

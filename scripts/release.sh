@@ -17,8 +17,10 @@ SPARKLE_BIN="$ROOT_DIR/.build/artifacts/sparkle/Sparkle/bin"
 stop() { echo "Stop: $1" >&2; exit 1; }
 
 [[ -f "$NOTES" ]] || stop "write $NOTES first."
-security find-identity -p codesigning | grep -q '"Posa Local Signing"' || stop "no local signing key (scripts/create-signing-key.sh)."
+grep -q '"Posa Local Signing"' < <(security find-identity -p codesigning) || stop "no local signing key (scripts/create-signing-key.sh)."
 if [[ "${1:-}" == "--publish" ]]; then
+  ORIGIN_URL="$(git remote get-url origin 2>/dev/null || true)"
+  [[ "$ORIGIN_URL" =~ [/:]${REPO}(\.git)?$ ]] || stop "run --publish from a clean clone of $REPO (not $ORIGIN_URL)."
   [[ "$(git branch --show-current)" == "main" && -z "$(git status --porcelain)" ]] || stop "publish from a clean main."
   git fetch -q origin
   [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] || stop "main and GitHub differ."
@@ -31,6 +33,8 @@ mkdir -p "$OUT/files"
 POSA_OUT="$OUT" ./scripts/bundle.sh release
 
 APP="$OUT/Posa.app"
+[[ -d "$APP/Contents/PlugIns/PosaWidgets.appex" && -d "$APP/Contents/PlugIns/PosaShare.appex" && -d "$APP/Contents/Resources/Metadata.appintents" ]] \
+  || stop "extensions or Shortcuts metadata missing from $APP (check full Xcode with xcode-select -p)."
 codesign --verify --deep --strict "$APP"
 PUBLIC_KEY="$("$SPARKLE_BIN/generate_keys" --account posa -p)"
 [[ "$(plutil -extract SUPublicEDKey raw "$APP/Contents/Info.plist")" == "$PUBLIC_KEY" ]] || stop "the app does not carry the public key of this Mac: nobody could install the next update."

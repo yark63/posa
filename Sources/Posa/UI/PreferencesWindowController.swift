@@ -1,8 +1,8 @@
 import AppKit
 import ServiceManagement
 
-/// Modern macOS sidebar preferences window (Le Galet): translucent sidebar with Optical Cobalt
-/// active pill + grouped inset cards pane with SF Pro Rounded headings and Cobalt pill shortcuts.
+/// Settings, "La vitrine": one piece of glass like the two menus, round buttons for the pages, a small pocket
+/// that shows what the settings do, then one setting per line.
 /// Created only when requested and released on close.
 @MainActor
 public final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
@@ -22,24 +22,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         var symbolName: String {
             switch self {
-            case .general: return "gearshape"
-            case .shelf: return "tray.2"
+            case .general: return "slider.horizontal.3"
+            case .shelf: return "tray"
             case .triggers: return "cursorarrow.motionlines"
             case .actions: return "star"
-            case .folders: return "folder.badge.gearshape"
+            case .folders: return "folder"
             case .updates: return "arrow.down.circle"
             }
         }
     }
 
-    private static let sidebarWidth: CGFloat = 172
-    private static let paneWidth: CGFloat = 464
-    /// Same height for every page: the window never jumps under the pointer.
-    private static let height: CGFloat = 560
-    private static let totalWidth: CGFloat = sidebarWidth + paneWidth
-    private static let paneMargin: CGFloat = 22
-    private static var contentWidth: CGFloat { paneWidth - paneMargin * 2 }
-    private static var cardInnerWidth: CGFloat { contentWidth - 28 }
+    private typealias Layout = Tokens.Layout
+    private static var contentWidth: CGFloat { Layout.settingsWidth - Layout.settingsMargin * 2 }
 
     private let preferences: PreferencesStore
     private let updates: UpdateSettings?
@@ -47,14 +41,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let onCloseCallback: () -> Void
     private var selectedTab: Tab = .general
 
-    private let sidebarView = NSVisualEffectView()
-    private let dividerView = HairlineDividerView()
-    private let detailContainer = SettingsPaneView()
-    private var sidebarButtons: [Tab: SidebarTabButton] = [:]
+    private let stage = SettingsStageView()
+    private let listArea = NSView()
+    private let listFade = CAGradientLayer()
+    private var tabButtons: [Tab: SettingsTabButton] = [:]
+    /// Page currently listed: only the same page keeps its scroll position.
+    private var listedTab: Tab?
 
     private static let restingHint = "Clique sur un raccourci pour le changer."
     private static let recordingHint = "Échap pour annuler, ⌫ pour enlever le raccourci."
-    private let shortcutHint = SectionNote(labelWithString: "")
+    private let shortcutHint = SectionNote("")
     private var recorders: [ShortcutRecorderView] = []
 
     public init(
@@ -68,20 +64,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         self.onRecordingShortcut = onRecordingShortcut
         self.onCloseCallback = onClose
 
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: Self.totalWidth, height: Self.height),
-            styleMask: [.titled, .closable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
+        // Same height for every page: the window never jumps under the pointer
+        let window = SettingsWindow(
+            contentRect: NSRect(x: 0, y: 0, width: Layout.settingsWidth, height: Layout.settingsHeight),
+            styleMask: [.borderless, .closable], backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.isMovableByWindowBackground = true
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = true
+        window.setAccessibilitySubrole(.standardWindow)
 
         super.init(window: window)
         window.delegate = self
-        buildShell(in: window.contentView!)
+        let root = SettingsRootView(frame: NSRect(x: 0, y: 0, width: Layout.settingsWidth, height: Layout.settingsHeight))
+        window.contentView = root
+        buildShell(in: root)
         showSelectedPage()
         window.center()
     }
@@ -94,7 +92,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public func select(_ tab: Tab?) {
         guard let tab else { return }
         selectedTab = tab
-        updateSidebarSelection()
+        updateTabs()
         showSelectedPage()
     }
 
@@ -105,95 +103,109 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// A check just ended: the other pages stay as they are, a shortcut may be being recorded there.
     func refreshUpdates() {
-        updateSidebarSelection()
+        updateTabs()
         if selectedTab == .updates { refreshState() }
     }
 
-    // MARK: - Sidebar Shell
+    // MARK: - Shell
 
     private func buildShell(in root: NSView) {
-        sidebarView.material = Tokens.Material.prefsSidebar
-        sidebarView.blendingMode = .behindWindow
-        sidebarView.state = .active
-        sidebarView.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(sidebarView)
-
-        dividerView.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(dividerView)
-
-        detailContainer.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(detailContainer)
-
-        let navStack = NSStackView()
-        navStack.orientation = .vertical
-        navStack.alignment = .leading
-        navStack.spacing = 4
-        navStack.translatesAutoresizingMaskIntoConstraints = false
-        sidebarView.addSubview(navStack)
-
         // No updates outside of a real Posa.app: no page about them either
-        for tab in Tab.allCases where tab != .updates || updates != nil {
-            let btn = SidebarTabButton(title: tab.label, symbolName: tab.symbolName)
-            btn.onSelect = { [weak self] in self?.select(tab) }
-            navStack.addArrangedSubview(btn)
-            btn.widthAnchor.constraint(equalTo: navStack.widthAnchor).isActive = true
-            sidebarButtons[tab] = btn
+        let tabs = NSStackView(views: Tab.allCases.filter { $0 != .updates || updates != nil }.map { tab in
+            let button = SettingsTabButton(tab.label, symbol: tab.symbolName) { [weak self] in self?.select(tab) }
+            tabButtons[tab] = button
+            return button
+        })
+        tabs.distribution = .fillEqually
+        tabs.spacing = 0
+        let close = SettingsCloseButton { [weak self] in self?.window?.close() }
+
+        // Lines fade out at both ends instead of being cut
+        listArea.wantsLayer = true
+        listFade.colors = [NSColor.clear, .black, .black, .clear].map(\.cgColor)
+        listFade.startPoint = CGPoint(x: 0.5, y: 0)
+        listFade.endPoint = CGPoint(x: 0.5, y: 1)
+        listArea.layer?.mask = listFade
+
+        for view in [tabs, stage, listArea, close] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(view)
         }
-
+        let margin = Layout.settingsMargin
         NSLayoutConstraint.activate([
-            sidebarView.topAnchor.constraint(equalTo: root.topAnchor),
-            sidebarView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            sidebarView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            sidebarView.widthAnchor.constraint(equalToConstant: Self.sidebarWidth),
+            tabs.topAnchor.constraint(equalTo: root.topAnchor, constant: 20),
+            tabs.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: margin),
+            // Leaves the corner to the cross
+            tabs.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -38),
 
-            // Respect macOS 78 × 38 pt traffic-light safe zone at top-left
-            navStack.topAnchor.constraint(equalTo: sidebarView.topAnchor, constant: 46),
-            navStack.leadingAnchor.constraint(equalTo: sidebarView.leadingAnchor, constant: 10),
-            navStack.trailingAnchor.constraint(equalTo: sidebarView.trailingAnchor, constant: -10),
+            close.centerXAnchor.constraint(equalTo: root.trailingAnchor, constant: -29),
+            close.centerYAnchor.constraint(equalTo: root.topAnchor, constant: 28),
 
-            dividerView.topAnchor.constraint(equalTo: root.topAnchor),
-            dividerView.leadingAnchor.constraint(equalTo: sidebarView.trailingAnchor),
-            dividerView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            dividerView.widthAnchor.constraint(equalToConstant: 1),
+            stage.topAnchor.constraint(equalTo: tabs.bottomAnchor, constant: margin),
+            stage.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: margin),
+            stage.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -margin),
 
-            detailContainer.topAnchor.constraint(equalTo: root.topAnchor),
-            detailContainer.leadingAnchor.constraint(equalTo: dividerView.trailingAnchor),
-            detailContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            detailContainer.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+            listArea.topAnchor.constraint(equalTo: stage.bottomAnchor),
+            listArea.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            listArea.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            listArea.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
-
-        updateSidebarSelection()
+        root.layoutSubtreeIfNeeded()
+        updateTabs()
     }
 
-    private func updateSidebarSelection() {
-        for (tab, button) in sidebarButtons {
-            button.isSelected = (tab == selectedTab)
-            // The open page already says it, and red does not read on cobalt
+    private func updateTabs() {
+        for (tab, button) in tabButtons {
+            button.isSelected = tab == selectedTab
+            // The open page already says it
             button.showsBadge = tab == .updates && tab != selectedTab && updates?.pendingVersion() != nil
         }
+    }
+
+    /// The pocket follows every change of the page below it.
+    private func updateStage() {
+        let scene: SettingsStageView.Scene
+        switch selectedTab {
+        case .general: scene = .screen(icon: preferences.menuBarIcon, position: preferences.newShelfPosition)
+        case .shelf: scene = .shelf(moves: preferences.movesOnDragOut, docks: preferences.docksAfterDrop)
+        case .triggers: scene = .shake(isOn: preferences.shakeTriggerEnabled)
+        case .actions: scene = .droplets(preferences.instantActions.map(\.symbolName))
+        case .folders:
+            let folders = preferences.watchedFolders
+            let title = switch folders.count {
+            case 0: "Aucun dossier surveillé"
+            case 1: folders[0].url.lastPathComponent
+            default: "\(folders.count) dossiers surveillés"
+            }
+            scene = .words(title: title, detail: "", symbol: "folder")
+        case .updates:
+            let checked = updates?.lastCheck().map { "Dernière vérification : \(Self.checkDate.string(from: $0))." } ?? "Pas encore vérifié."
+            let version = updates?.version ?? ""
+            scene = updates?.pendingVersion().map {
+                .words(title: "Posa \($0) est disponible", detail: "Tu utilises la \(version).", symbol: nil)
+            } ?? .words(title: "Posa \(version)", detail: checked, symbol: nil)
+        }
+        stage.show(scene, isColored: preferences.colorsNewShelves)
     }
 
     // MARK: - Pages
 
     private func showSelectedPage() {
-        guard let window else { return }
+        guard let window, let root = window.contentView else { return }
         stopRecording()
         recorders = []
+        updateStage()
 
-        let scrolled = (detailContainer.subviews.first as? NSScrollView)?.contentView.bounds.origin ?? .zero
-        detailContainer.subviews.forEach { $0.removeFromSuperview() }
+        let old = listArea.subviews.first as? NSScrollView
+        let scrolled = listedTab == selectedTab ? old?.contentView.bounds.origin ?? .zero : .zero
+        listedTab = selectedTab
+        old?.removeFromSuperview()
 
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 12
+        stack.spacing = 0
         stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let pageTitle = NSTextField(labelWithString: selectedTab.label)
-        pageTitle.font = Tokens.Typography.textPrefsTitle
-        pageTitle.textColor = Tokens.Color.inkPrimary
-        stack.addArrangedSubview(pageTitle)
-        stack.setCustomSpacing(16, after: pageTitle)
 
         var previous: NSView?
         for view in sections(for: selectedTab) {
@@ -206,43 +218,54 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let document = FlippedView()
         document.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
-            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: Self.paneMargin),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: Layout.settingsMargin),
             stack.widthAnchor.constraint(equalToConstant: Self.contentWidth)
         ])
+        document.setFrameSize(NSSize(width: Layout.settingsWidth, height: ceil(stack.fittingSize.height) + 16 + 24))
 
-        let contentHeight = ceil(stack.fittingSize.height) + 48
-        let targetHeight = Self.height
-        document.setFrameSize(NSSize(width: Self.paneWidth, height: max(contentHeight, targetHeight)))
+        fitToScreen(window)
+        root.layoutSubtreeIfNeeded()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        listFade.frame = listArea.bounds
+        let height = max(listArea.bounds.height, 48)
+        listFade.locations = [0, 24 / height, 1 - 14 / height, 1].map { NSNumber(value: $0) }
+        CATransaction.commit()
 
-        let scroll = NSScrollView(frame: detailContainer.bounds)
+        let scroll = NSScrollView(frame: listArea.bounds)
         scroll.autoresizingMask = [.width, .height]
         scroll.drawsBackground = false
-        scroll.hasVerticalScroller = contentHeight > targetHeight
+        scroll.hasVerticalScroller = document.frame.height > listArea.bounds.height
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.verticalScrollElasticity = .automatic
         scroll.automaticallyAdjustsContentInsets = false
         scroll.documentView = document
-        detailContainer.addSubview(scroll)
+        listArea.addSubview(scroll)
 
-        window.title = selectedTab.label
-        var frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: Self.totalWidth, height: targetHeight))
-        frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
-        if let visible = (window.screen ?? .main)?.visibleFrame {
-            frame.size.height = min(frame.height, visible.height - 24)
-            frame.origin.y = min(max(window.frame.maxY - frame.height, visible.minY), visible.maxY - frame.height)
-        }
-        window.setFrame(frame, display: true)
+        window.title = "Réglages de Posa, \(selectedTab.label)"
         scroll.contentView.scroll(to: scrolled)
         scroll.reflectScrolledClipView(scroll.contentView)
+        window.recalculateKeyViewLoop()
+    }
+
+    /// Shorter only on a screen too small for it.
+    private func fitToScreen(_ window: NSWindow) {
+        guard let visible = (window.screen ?? .main)?.visibleFrame else { return }
+        var frame = window.frame
+        frame.size.height = min(Layout.settingsHeight, visible.height - 24)
+        guard frame.height != window.frame.height else { return }
+        frame.origin.y = min(max(window.frame.maxY - frame.height, visible.minY), visible.maxY - frame.height)
+        window.setFrame(frame, display: true)
     }
 
     /// A title belongs to what follows it, a note to what precedes it.
     private static func spacing(from previous: NSView, to next: NSView) -> CGFloat {
-        if next is SectionHeader { return 24 }
-        if previous is SectionHeader || next is SectionNote { return 8 }
-        return 12
+        if next is SectionHeader { return 20 }
+        if previous is SectionHeader { return next is SettingsLine ? 4 : 6 }
+        if next is SectionNote { return 6 }
+        return next is SettingsLine && previous is SettingsLine ? 0 : 8
     }
 
     private func sections(for tab: Tab) -> [NSView] {
@@ -258,15 +281,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private func updateSections() -> [NSView] {
         guard let updates else { return [] }
-        let pending = updates.pendingVersion()
-        let checked = updates.lastCheck().map { "Dernière vérification : \(Self.checkDate.string(from: $0))." } ?? "Pas encore vérifié."
-        let state = pending.map {
-            statusRow("Posa \($0) est disponible", "Tu utilises la \(updates.version).", button: "Installer…", isMain: true, onClick: updates.check)
-        } ?? statusRow("Posa \(updates.version)", checked, button: "Vérifier maintenant", isMain: false, onClick: updates.check)
-
         return [
-            card([state]),
-            card([toggle("Vérifier une fois par jour", updates.checksDaily()) { updates.setChecksDaily($0) }]),
+            updates.pendingVersion() == nil
+                ? button("Vérifier maintenant", symbol: "arrow.clockwise", onClick: updates.check)
+                : button("Installer…", symbol: "arrow.down.circle", isMain: true, onClick: updates.check),
+            toggle("Vérifier une fois par jour", "clock", updates.checksDaily()) { updates.setChecksDaily($0) },
             note("Quand une version est prête, un point rouge apparaît sur l'icône de Posa. Rien ne s'installe sans ton clic."),
             note("Posa lit la page des versions sur GitHub, rien d'autre ne sort de ton Mac.")
         ]
@@ -282,58 +301,26 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return format
     }()
 
-    /// Two lines on the left, one button on the right.
-    private func statusRow(_ title: String, _ detail: String, button action: String, isMain: Bool, onClick: @escaping () -> Void) -> NSView {
-        let name = NSTextField(labelWithString: title)
-        name.font = .systemFont(ofSize: 12.5, weight: .semibold)
-        name.textColor = Tokens.Color.inkPrimary
-        let info = NSTextField(labelWithString: detail)
-        info.font = .systemFont(ofSize: 11.5)
-        info.textColor = Tokens.Color.inkSecondary
-        for label in [name, info] {
-            label.lineBreakMode = .byTruncatingTail
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        }
-        let text = NSStackView(views: [name, info])
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 2
-        let control = ActionButton(title: action, onClick: onClick)
-        if isMain {
-            control.bezelColor = Tokens.Color.actionFill
-            control.keyEquivalent = "\r"
-        }
-        let row = NSStackView(views: [text, NSView(), control])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        return row
-    }
-
     private func generalSections() -> [NSView] {
         let preferences = preferences
         let status = SMAppService.mainApp.status
-        var startupRows: [NSView] = [
-            toggle("Ouvrir Posa au démarrage du Mac", status == .enabled || status == .requiresApproval) { [weak self] on in
+        var views: [NSView] = [
+            toggle("Ouvrir Posa au démarrage du Mac", "power", status == .enabled || status == .requiresApproval) { [weak self] on in
                 self?.setLaunchAtLogin(on)
             }
         ]
         if status == .requiresApproval {
-            startupRows.append(note("macOS attend ton accord : Réglages Système > Général > Ouverture.", inCard: true))
+            views.append(note("macOS attend ton accord : Réglages Système > Général > Ouverture."))
         }
 
-        let behaviorCard = card([
-            choice("Icône en haut", MenuBarIcon.allCases, \.label, preferences.menuBarIcon) { preferences.menuBarIcon = $0 },
-            choice("Nouvelle étagère", NewShelfPosition.allCases, \.label, preferences.newShelfPosition) { preferences.newShelfPosition = $0 },
-            choice("Ajouter ce qui arrive", AddTarget.allCases, \.label, preferences.addTarget) { preferences.addTarget = $0 },
-            toggle("Rendre une nouvelle étagère active au clavier", preferences.focusesNewShelf) { preferences.focusesNewShelf = $0 }
-        ])
-
-        return [
-            card(startupRows),
-            behaviorCard,
+        views += [
+            choice("Icône en haut", "menubar.rectangle", MenuBarIcon.allCases, \.label, preferences.menuBarIcon) { preferences.menuBarIcon = $0 },
+            choice("Nouvelle étagère", "cursorarrow", NewShelfPosition.allCases, \.label, preferences.newShelfPosition) { preferences.newShelfPosition = $0 },
+            choice("Ajouter ce qui arrive", "plus", AddTarget.allCases, \.label, preferences.addTarget) { preferences.addTarget = $0 },
+            toggle("Rendre une nouvelle étagère active au clavier", "keyboard", preferences.focusesNewShelf) { preferences.focusesNewShelf = $0 },
             note("Secouer la souris ouvre toujours l'étagère sous le curseur."),
             header("Repartir de zéro"),
-            button("Rétablir les réglages d'origine…") { [weak self] in
+            button("Rétablir les réglages d'origine…", symbol: "arrow.counterclockwise") { [weak self] in
                 guard Dialogs.confirm(
                     "Rétablir les réglages d'origine ?", detail: "Tes actions, dossiers surveillés, apps ignorées et raccourcis sont gardés.", button: "Rétablir"
                 ) else { return }
@@ -341,6 +328,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 self?.refreshState()
             }
         ]
+        return views
     }
 
     private func setLaunchAtLogin(_ on: Bool) {
@@ -356,56 +344,45 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let preferences = preferences
         return [
             header("Sortir des fichiers"),
-            card([
-                toggle("Déplacer au lieu de copier en sortant", preferences.movesOnDragOut) { preferences.movesOnDragOut = $0 },
-                choice("Fermer après la sortie", CloseAfterDragOut.allCases, \.label, preferences.closeAfterDragOut) { preferences.closeAfterDragOut = $0 },
-                toggle("Convertir le texte glissé en texte simple", preferences.usesPlainText) { preferences.usesPlainText = $0 }
-            ]),
+                toggle("Déplacer au lieu de copier en sortant", "arrow.right", preferences.movesOnDragOut) { preferences.movesOnDragOut = $0 },
+                choice("Fermer après la sortie", "xmark", CloseAfterDragOut.allCases, \.label, preferences.closeAfterDragOut) { preferences.closeAfterDragOut = $0 },
+                toggle("Convertir le texte glissé en texte simple", "textformat", preferences.usesPlainText) { preferences.usesPlainText = $0 },
             note("« Déplacer » éteint, les fichiers d'origine ne bougent jamais. Allumé, l'étagère affiche « déplacement »."),
             header("Affichage"),
-            card([
-                choice("Double-clic sur un fichier", DoubleClickAction.allCases, \.label, preferences.doubleClickAction) { preferences.doubleClickAction = $0 },
-                choice("Tri des nouvelles étagères", ShelfSort.allCases, \.label, preferences.defaultSort) { preferences.defaultSort = $0 },
-                toggle("Une couleur différente pour chaque nouvelle étagère", preferences.colorsNewShelves) { preferences.colorsNewShelves = $0 },
-                toggle("Afficher le détail en liste", preferences.showsList) { preferences.showsList = $0 },
-                toggle("Replier le détail en cliquant ailleurs", preferences.collapsesOnClickOutside) { preferences.collapsesOnClickOutside = $0 }
-            ]),
+                choice("Double-clic sur un fichier", "eye", DoubleClickAction.allCases, \.label, preferences.doubleClickAction) { preferences.doubleClickAction = $0 },
+                choice("Tri des nouvelles étagères", "line.3.horizontal.decrease", ShelfSort.allCases, \.label, preferences.defaultSort) { preferences.defaultSort = $0 },
+                toggle("Une couleur différente pour chaque nouvelle étagère", "paintpalette", preferences.colorsNewShelves) { preferences.colorsNewShelves = $0 },
+                toggle("Afficher le détail en liste", "list.bullet", preferences.showsList) { preferences.showsList = $0 },
+                toggle("Replier le détail en cliquant ailleurs", "rectangle.compress.vertical", preferences.collapsesOnClickOutside) { preferences.collapsesOnClickOutside = $0 },
             header("Position"),
-            card([
-                toggle("Coller aux bords de l'écran en déplaçant l'étagère", preferences.snapsToEdges) { preferences.snapsToEdges = $0 },
-                toggle("Ranger au bord en double-cliquant sur le fond", !preferences.ignoresEdgeDoubleClick) { preferences.ignoresEdgeDoubleClick = !$0 },
-                toggle("Ranger au bord après le premier dépôt", preferences.docksAfterDrop) { preferences.docksAfterDrop = $0 }
-            ])
+                toggle("Coller aux bords de l'écran en déplaçant l'étagère", "arrow.right.to.line", preferences.snapsToEdges) { preferences.snapsToEdges = $0 },
+                toggle("Ranger au bord en double-cliquant sur le fond", "sidebar.right", !preferences.ignoresEdgeDoubleClick) { preferences.ignoresEdgeDoubleClick = !$0 },
+                toggle("Ranger au bord après le premier dépôt", "tray.and.arrow.down", preferences.docksAfterDrop) { preferences.docksAfterDrop = $0 }
         ]
     }
 
     private func triggerSections() -> [NSView] {
         let preferences = preferences
-        shortcutHint.font = .systemFont(ofSize: 11.5)
         showShortcutHint(Self.restingHint)
 
-        let sensitivity = choice("Sensibilité", PreferencesStore.ShakeSensitivity.allCases, \.label, preferences.shakeSensitivity) {
+        let sensitivity = choice("Sensibilité", "dial.medium", PreferencesStore.ShakeSensitivity.allCases, \.label, preferences.shakeSensitivity, isEnabled: preferences.shakeTriggerEnabled) {
             preferences.shakeSensitivity = $0
         }
-        setEnabled(preferences.shakeTriggerEnabled, in: sensitivity)
 
         var views: [NSView] = [
             header("En glissant un fichier"),
-            card([
-                toggle("Étagère d'encoche ou de haut d'écran", preferences.notchTriggerEnabled) { preferences.notchTriggerEnabled = $0 },
-                toggle("Secouer la souris ouvre une étagère", preferences.shakeTriggerEnabled) { [weak self] in
+                toggle("Étagère d'encoche ou de haut d'écran", "macbook", preferences.notchTriggerEnabled) { preferences.notchTriggerEnabled = $0 },
+                toggle("Secouer la souris ouvre une étagère", "cursorarrow.motionlines", preferences.shakeTriggerEnabled) { [weak self] in
                     preferences.shakeTriggerEnabled = $0
                     self?.refreshState()
                 },
                 sensitivity,
-                choice("Ou une touche", DragModifier.allCases, \.label, preferences.dragModifier) { preferences.dragModifier = $0 }
-            ]),
+                choice("Ou une touche", "command", DragModifier.allCases, \.label, preferences.dragModifier) { preferences.dragModifier = $0 },
             note("Posa ne regarde la souris que pendant un glisser, et ne lit jamais ce que tu tapes. Aucune autorisation demandée."),
             header("Raccourcis clavier"),
-            card(GlobalHotKeyManager.Action.allCases.map(shortcutRow)),
-            shortcutHint,
-            header("Apps où secouer ne fait rien")
         ]
+        views += GlobalHotKeyManager.Action.allCases.map(shortcutRow)
+        views += [shortcutHint, header("Apps où secouer ne fait rien")]
 
         if !preferences.ignoredApps.isEmpty {
             let appRows = preferences.ignoredApps.map { identifier in
@@ -415,10 +392,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self?.refreshState()
                 }
             }
-            views.append(card(appRows))
+            views += appRows
         }
 
-        views.append(button("Ajouter une app…") { [weak self] in
+        views.append(button("Ajouter une app…", symbol: "plus") { [weak self] in
             guard let app = Dialogs.chooseApplication("Choisis une app où Posa doit rester discret."),
                   let identifier = Bundle(url: app)?.bundleIdentifier, !preferences.ignoredApps.contains(identifier) else { return }
             preferences.ignoredApps.append(identifier)
@@ -440,7 +417,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         var instantSlotRows: [NSView] = []
         for slot in 0..<PreferencesStore.maxInstantActions {
             let current = preferences.instantActions.indices.contains(slot) ? preferences.instantActions[slot] : nil
-            instantSlotRows.append(choice("Goutte \(slot + 1)", droplet: current?.symbolName ?? "plus", available, { action in
+            instantSlotRows.append(choice("Goutte \(slot + 1)", current?.symbolName ?? "circle.dashed", available, { action in
                 guard let action else { return "Aucune" }
                 return custom.first { $0.action == action }?.name ?? action.label
             }, current) { [weak self] picked in
@@ -456,9 +433,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         var views: [NSView] = [
             header("Actions directes"),
             note("Les gouttes de verre qui apparaissent sous une étagère vide pendant un glisser. Lâche un fichier dessus pour lancer l'action."),
-            card(instantSlotRows),
-            header("En haut du menu")
         ]
+        views += instantSlotRows
+        views.append(header("En haut du menu"))
 
         if !preferences.favoriteActions.isEmpty {
             let favRows = preferences.favoriteActions.map { action in
@@ -467,25 +444,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self?.refreshState()
                 }
             }
-            views.append(card(favRows))
+            views += favRows
         }
 
         let addable = available.compactMap { $0 }.filter { !preferences.favoriteActions.contains($0) }
-        let favorites = NSPopUpButton(frame: .zero, pullsDown: true)
-        favorites.addItem(withTitle: "Ajouter une favorite")
+        let favorites = NSMenu()
         for action in addable {
-            favorites.menu?.addItem(ActionMenuItem(action.label) { [weak self] in
+            favorites.addItem(ActionMenuItem(action.label) { [weak self] in
                 preferences.favoriteActions.append(action)
                 self?.refreshState()
             })
         }
-        favorites.sizeToFit()
-        views.append(leading(favorites))
+        views.append(leading(SettingsButton("Ajouter une favorite", symbol: "plus", menu: favorites)))
 
         views += [
-            card([
-                toggle("Montrer aussi les dernières actions utilisées", !preferences.hidesRecentActions) { preferences.hidesRecentActions = !$0 },
-                choice("Garder les fichiers créés", [false, true], { $0 ? (preferences.resultsFolder.map { "Dans « \($0.lastPathComponent) »" } ?? "Dans un dossier…") : "Tant que Posa est ouvert" }, preferences.resultsFolder != nil) { [weak self] keeps in
+                toggle("Montrer aussi les dernières actions utilisées", "clock", !preferences.hidesRecentActions) { preferences.hidesRecentActions = !$0 },
+                choice("Garder les fichiers créés", "folder", [false, true], { $0 ? (preferences.resultsFolder.map { "Dans « \($0.lastPathComponent) »" } ?? "Dans un dossier…") : "Tant que Posa est ouvert" }, preferences.resultsFolder != nil) { [weak self] keeps in
                     if keeps {
                         if let folder = Dialogs.chooseFolder("Où garder les fichiers créés par les actions ?", button: "Choisir") { preferences.resultsFolder = folder }
                     } else {
@@ -493,8 +467,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     }
                     self?.refreshState()
                 },
-                toggle("Fermer l'étagère après une action réussie", preferences.closesAfterAction) { preferences.closesAfterAction = $0 }
-            ]),
+                toggle("Fermer l'étagère après une action réussie", "checkmark.circle", preferences.closesAfterAction) { preferences.closesAfterAction = $0 },
             header("Mes actions"),
             note("Une action avec ses réglages, prête dans le menu de l'étagère.")
         ]
@@ -506,14 +479,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self?.refreshState()
                 }
             }
-            views.append(card(customRows))
+            views += customRows
         }
 
         views += [
             newActionButton(),
             header("Scripts"),
             note("Pour les bricoleurs : chaque script exécutable de ce dossier apparaît dans « Mes actions » et reçoit les fichiers de l'étagère."),
-            button("Ouvrir le dossier des scripts") {
+            button("Ouvrir le dossier des scripts", symbol: "folder") {
                 let library = ScriptLibrary()
                 do {
                     try library.createFolder()
@@ -527,9 +500,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func newActionButton() -> NSView {
-        let popup = NSPopUpButton(frame: .zero, pullsDown: true)
-        popup.addItem(withTitle: "Ajouter une action")
-        let menu = popup.menu!
+        let menu = NSMenu()
         menu.autoenablesItems = false
         func add(_ title: String, _ make: @escaping @MainActor () -> FileAction?) {
             menu.addItem(ActionMenuItem(title) { [weak self] in
@@ -547,8 +518,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         for format in ImageFormat.allCases { add(FileAction.convert(format).label) { .convert(format) } }
         menu.addItem(.separator())
         for level in CompressionLevel.allCases { add(FileAction.compress(level).label) { .compress(level) } }
-        popup.sizeToFit()
-        return leading(popup)
+        return leading(SettingsButton("Ajouter une action", symbol: "plus", menu: menu))
     }
 
     private func folderSections() -> [NSView] {
@@ -563,7 +533,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 return listRow(
                     folder.url.lastPathComponent, icon: NSWorkspace.shared.icon(forFile: folder.url.path),
                     detail: isThere ? folder.summary : "Introuvable",
-                    extra: ActionButton(title: "Règles…") { [weak self] in
+                    extra: MenuTextButton("Règles…", height: 28) { [weak self] in
                         guard let edited = Dialogs.askWatchRules(folder) else { return }
                         preferences.watchedFolders = preferences.watchedFolders.map { $0 == folder ? edited : $0 }
                         self?.refreshState()
@@ -573,11 +543,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self?.refreshState()
                 }
             }
-            views.append(card(folderRows))
-        } else {
-            views.append(card([emptyRow("folder", "Aucun dossier surveillé pour l'instant")]))
+            views += folderRows
         }
-        views.append(button("Ajouter un dossier…") { [weak self] in
+        views.append(button("Ajouter un dossier…", symbol: "plus") { [weak self] in
             guard let folder = Dialogs.chooseFolder("Quel dossier surveiller ?", button: "Surveiller")?.standardizedFileURL,
                   !preferences.watchedFolders.contains(where: { $0.url == folder }) else { return }
             preferences.watchedFolders.append(WatchedFolder(url: folder))
@@ -586,136 +554,71 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return views
     }
 
-    // MARK: - Grouped Inset Card & Rows
+    // MARK: - Lines
 
-    private func card(_ rows: [NSView]) -> NSView {
-        SettingsCardView(rows: rows)
+    private func header(_ text: String) -> NSView { SectionHeader(text) }
+    private func note(_ text: String) -> NSView { SectionNote(text) }
+
+    private func toggle(_ title: String, _ symbol: String, _ isOn: Bool, onChange: @escaping (Bool) -> Void) -> NSView {
+        let control = SettingsSwitch(label: title, isOn: isOn) { [weak self] in
+            onChange($0)
+            self?.updateStage()
+        }
+        return SettingsLine(title, symbol: symbol, trailing: [SettingsSwitchTrack(control)]) { [weak control] in control?.performClick(nil) }
     }
 
-    private func header(_ text: String) -> NSView {
-        let label = SectionHeader(labelWithString: text)
-        label.font = Tokens.Typography.textPrefsSection
-        label.textColor = Tokens.Color.inkPrimary
-        return label
+    private func choice<T: Equatable>(
+        _ title: String, _ symbol: String, _ options: [T], _ label: (T) -> String, _ current: T, isEnabled: Bool = true, onChange: @escaping (T) -> Void
+    ) -> NSView {
+        let popup = SettingsPopup(label: title, titles: options.map(label), selected: options.firstIndex(of: current) ?? 0) { [weak self] in
+            onChange(options[$0])
+            self?.updateStage()
+        }
+        popup.isEnabled = isEnabled
+        let arrows = NSImageView()
+        arrows.image = MenuControl.symbol("chevron.up.chevron.down", size: 9)
+        arrows.contentTintColor = Tokens.Color.inkSecondary
+        return SettingsLine(title, symbol: symbol, trailing: [popup, arrows], isEnabled: isEnabled) { [weak popup] in popup?.performClick(nil) }
     }
 
-    private func note(_ text: String, inCard: Bool = false) -> NSView {
-        let label = SectionNote(wrappingLabelWithString: text)
-        label.font = .systemFont(ofSize: 11.5)
-        label.textColor = Tokens.Color.inkSecondary
-        label.preferredMaxLayoutWidth = inCard ? Self.cardInnerWidth : Self.contentWidth
-        return label
-    }
-
-    private func toggle(_ title: String, _ isOn: Bool, onChange: @escaping (Bool) -> Void) -> NSView {
-        SettingsSwitchRow(title: title, isOn: isOn, onChange: onChange)
-    }
-
-    private func button(_ title: String, onClick: @escaping () -> Void) -> NSView {
-        leading(ActionButton(title: title, onClick: onClick))
+    private func button(_ title: String, symbol: String, isMain: Bool = false, onClick: @escaping () -> Void) -> NSView {
+        leading(SettingsButton(title, symbol: symbol, isMain: isMain, onClick: onClick))
     }
 
     private func leading(_ view: NSView) -> NSView {
         let row = NSStackView(views: [view, NSView()])
-        row.orientation = .horizontal
+        row.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
         return row
     }
 
-    private func choice<T: Equatable>(
-        _ title: String, droplet: String? = nil, _ options: [T], _ label: (T) -> String, _ current: T, onChange: @escaping (T) -> Void
-    ) -> NSView {
-        let text = NSTextField(labelWithString: title)
-        text.font = .systemFont(ofSize: 12.5)
-        text.textColor = Tokens.Color.inkPrimary
-        let popup = ActionPopup(titles: options.map(label), selected: options.firstIndex(of: current) ?? 0) { onChange(options[$0]) }
-        popup.widthAnchor.constraint(equalToConstant: 208).isActive = true
-        popup.setAccessibilityLabel(title)
-        let row = NSStackView(views: [droplet.map(DropletBadge.init(symbolName:)), text, NSView(), popup].compactMap { $0 })
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        return row
-    }
-
-    private func emptyRow(_ symbolName: String, _ text: String) -> NSView {
-        let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
-        icon.contentTintColor = Tokens.Color.inkSecondary
-        let label = NSTextField(labelWithString: text)
-        label.font = .systemFont(ofSize: 12.5)
-        label.textColor = Tokens.Color.inkSecondary
-        let row = NSStackView(views: [icon, label, NSView()])
-        row.heightAnchor.constraint(equalToConstant: 22).isActive = true
-        return row
-    }
-
-    private func setEnabled(_ enabled: Bool, in row: NSView) {
-        for case let control as NSControl in row.subviews { control.isEnabled = enabled }
-    }
-
-    private func listRow(_ title: String, icon: NSImage?, detail: String = "", extra: NSButton? = nil, onRemove: @escaping () -> Void) -> NSView {
-        let image = NSImageView()
-        image.image = icon
-        image.imageScaling = .scaleProportionallyDown
-        image.widthAnchor.constraint(equalToConstant: 18).isActive = true
-        image.heightAnchor.constraint(equalToConstant: 18).isActive = true
-        let name = NSTextField(labelWithString: title)
-        name.font = .systemFont(ofSize: 12.5)
-        name.lineBreakMode = .byTruncatingMiddle
-        let info = NSTextField(labelWithString: detail)
-        info.font = .systemFont(ofSize: 11.5)
-        info.textColor = Tokens.Color.inkSecondary
-        info.lineBreakMode = .byTruncatingMiddle
-        for label in [name, info] { label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal) }
+    private func listRow(_ title: String, icon: NSImage?, detail: String = "", extra: NSView? = nil, onRemove: @escaping () -> Void) -> NSView {
         // Same quiet cross as in the menu bar popover
         let remove = ActionButton(title: "", onClick: onRemove)
         remove.isBordered = false
-        remove.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        remove.image = MenuControl.symbol("xmark.circle.fill", size: 14)
         remove.contentTintColor = Tokens.Color.inkSecondary
         remove.toolTip = "Retirer"
         remove.widthAnchor.constraint(equalToConstant: 24).isActive = true
         remove.heightAnchor.constraint(equalToConstant: 22).isActive = true
         remove.setAccessibilityLabel("Retirer \(title)")
-        extra?.controlSize = .small
-        let row = NSStackView(views: [image, name, info, NSView()] + [extra, remove].compactMap { $0 })
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        return row
+        return SettingsLine(title, image: icon, detail: detail, trailing: [extra, remove].compactMap { $0 })
     }
 
     private func shortcutRow(for action: GlobalHotKeyManager.Action) -> NSView {
-        let row = NSView()
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.heightAnchor.constraint(equalToConstant: 24).isActive = true
-
-        let titleField = NSTextField(labelWithString: action.label)
-        titleField.font = NSFont.systemFont(ofSize: 12.5)
-        titleField.textColor = Tokens.Color.inkPrimary
-        titleField.translatesAutoresizingMaskIntoConstraints = false
-
         let recorder = ShortcutRecorderView(title: action.label)
         recorder.combo = preferences.shortcut(for: action)
         recorder.onCapture = { [weak self] combo in
             self?.saveShortcut(combo, for: action) ?? false
         }
         recorder.onRecordingChanged = { [weak self] recording in
-            if recording { self?.showShortcutHint(Self.recordingHint) } else { self?.showShortcutHint(Self.restingHint) }
+            self?.showShortcutHint(recording ? Self.recordingHint : Self.restingHint)
             self?.onRecordingShortcut(recording)
         }
         recorders.append(recorder)
-
-        row.addSubview(titleField)
-        row.addSubview(recorder)
-
-        NSLayoutConstraint.activate([
-            titleField.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-            titleField.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-
-            recorder.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-            recorder.centerYAnchor.constraint(equalTo: row.centerYAnchor)
-        ])
-        return row
+        return SettingsLine(action.label, symbol: "keyboard", trailing: [recorder]) { [weak recorder] in
+            guard let recorder else { return }
+            if recorder.isRecording { recorder.endRecording() } else { recorder.beginRecording() }
+        }
     }
 
     /// Returns `false` (and says why) when the shortcut cannot be used.
@@ -735,8 +638,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func showShortcutHint(_ text: String, isProblem: Bool = false) {
-        shortcutHint.stringValue = text
-        shortcutHint.textColor = isProblem ? Tokens.Color.accentActive : Tokens.Color.inkSecondary
+        shortcutHint.label.stringValue = text
+        shortcutHint.label.textColor = isProblem ? Tokens.Color.accentActive : Tokens.Color.inkSecondary
     }
 
     private func stopRecording() {
@@ -753,109 +656,66 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 }
 
-// MARK: - Modern macOS Sidebar & Grouped Card Subviews
+// MARK: - Window
 
-@MainActor
-private final class SidebarTabButton: NSView {
-    private let iconView = NSImageView()
-    private let label = NSTextField(labelWithString: "")
-    private var isHovered = false
-    private var trackingArea: NSTrackingArea?
-
-    private let badge = UpdateBadge()
-    var isSelected = false { didSet { applyColors() } }
-    var showsBadge = false {
-        didSet {
-            badge.isHidden = !showsBadge
-            setAccessibilityLabel(showsBadge ? "\(label.stringValue), version disponible" : label.stringValue)
-        }
-    }
-    var onSelect: (() -> Void)?
-
-    init(title: String, symbolName: String) {
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layer?.cornerRadius = 8
-        layer?.cornerCurve = .continuous
-        heightAnchor.constraint(equalToConstant: 30).isActive = true
-
-        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-
-        label.stringValue = title
-        label.font = .systemFont(ofSize: 13, weight: .medium)
-        label.translatesAutoresizingMaskIntoConstraints = false
-
-        badge.isHidden = true
-        addSubview(iconView)
-        addSubview(label)
-        addSubview(badge)
-
-        NSLayoutConstraint.activate([
-            badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            badge.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 18),
-
-            label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 7),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-
-        setAccessibilityElement(true)
-        setAccessibilityRole(.button)
-        setAccessibilityLabel(title)
-        applyColors()
+/// Borderless like the menus, but a real window: it takes the keyboard. Esc and ⌘W close it.
+private final class SettingsWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+    override func cancelOperation(_ sender: Any?) { close() }
+    /// AppKit does not turn Esc into `cancelOperation` for a window without a cancel button.
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { close() } else { super.keyDown(with: event) }
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) not supported")
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        trackingArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }
-    override func mouseExited(with event: NSEvent) { isHovered = false; applyColors() }
-    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-    override func mouseDown(with event: NSEvent) { onSelect?() }
-    override func accessibilityPerformPress() -> Bool { onSelect?(); return true }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyColors()
-    }
-
-    private func applyColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            if isSelected {
-                layer?.backgroundColor = Tokens.Color.accentActive.cgColor
-                iconView.contentTintColor = .white
-                label.textColor = .white
-                label.font = .systemFont(ofSize: 13, weight: .semibold)
-            } else {
-                layer?.backgroundColor = isHovered ? Tokens.Color.iconButtonHover.cgColor : NSColor.clear.cgColor
-                iconView.contentTintColor = Tokens.Color.inkSecondary
-                label.textColor = Tokens.Color.inkPrimary
-                label.font = .systemFont(ofSize: 13, weight: .medium)
-            }
-        }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // Views first: a shortcut being recorded takes every key
+        if super.performKeyEquivalent(with: event) { return true }
+        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.charactersIgnoringModifiers == "w" else { return false }
+        close()
+        return true
     }
 }
 
-private final class SectionHeader: NSTextField {}
-private final class SectionNote: NSTextField {}
+/// The glass of the window. Everything that is not a control moves it.
+@MainActor
+private final class SettingsRootView: PocketGlassView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setCorners(top: Tokens.Layout.menuCornerRadius, bottom: Tokens.Layout.menuCornerRadius)
+        applyGlass(color: nil, isLit: false)
+    }
 
-/// Ground of Settings and the guide.
+    override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+}
+
+@MainActor
+private final class SectionHeader: NSStackView {
+    convenience init(_ text: String) {
+        let label = MenuControl.label(text, Tokens.Typography.textPrefsSection)
+        label.textColor = Tokens.Color.inkPrimary
+        self.init(views: [label])
+        edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+    }
+}
+
+@MainActor
+private final class SectionNote: NSStackView {
+    private(set) var label = NSTextField()
+
+    convenience init(_ text: String) {
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = .systemFont(ofSize: 11.5)
+        label.textColor = Tokens.Color.inkSecondary
+        label.isSelectable = false
+        label.preferredMaxLayoutWidth = Tokens.Layout.settingsWidth - Tokens.Layout.settingsMargin * 2 - 20
+        self.init(views: [label])
+        self.label = label
+        edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+    }
+}
+
+/// Ground of the guide.
 @MainActor
 final class SettingsPaneView: NSView {
     override init(frame frameRect: NSRect) {
@@ -917,39 +777,6 @@ final class SettingsSwitchRow: NSView {
     }
 
     @objc private func changed() { onChange(control.state == .on) }
-}
-
-/// The glass droplet as it appears under the pebble, with the symbol of its action.
-@MainActor
-private final class DropletBadge: NSView {
-    init(symbolName: String) {
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 12
-        let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
-        icon.contentTintColor = Tokens.Color.accentActive
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(icon)
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 24),
-            heightAnchor.constraint(equalToConstant: 24),
-            icon.centerXAnchor.constraint(equalTo: centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-        applyColor()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyColor() }
-
-    private func applyColor() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = Tokens.Color.accentActiveSurface.cgColor
-        }
-    }
 }
 
 @MainActor
@@ -1026,30 +853,6 @@ final class SettingsCardView: NSView {
     }
 }
 
-private final class HairlineDividerView: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        applyColor()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) not supported")
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyColor()
-    }
-
-    private func applyColor() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = Tokens.Color.prefsCardBorder.cgColor
-        }
-    }
-}
-
 private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
@@ -1065,21 +868,4 @@ final class ActionButton: NSButton {
     }
 
     @objc private func clicked() { onClick?() }
-}
-
-@MainActor
-private final class ActionPopup: NSPopUpButton {
-    private var onPick: ((Int) -> Void)?
-
-    convenience init(titles: [String], selected: Int, onPick: @escaping (Int) -> Void) {
-        self.init(frame: .zero, pullsDown: false)
-        // Built item by item: `addItems(withTitles:)` would drop duplicate names
-        titles.forEach { menu?.addItem(NSMenuItem(title: $0, action: nil, keyEquivalent: "")) }
-        selectItem(at: selected)
-        target = self
-        action = #selector(picked)
-        self.onPick = onPick
-    }
-
-    @objc private func picked() { onPick?(indexOfSelectedItem) }
 }

@@ -244,7 +244,7 @@ public enum Tokens {
             }
         }
 
-        /// Quiet ground of Settings and the guide, so the grouped cards stand out.
+        /// Quiet ground of the guide, so the grouped cards stand out.
         public static let prefsPaneBackground = NSColor(name: nil) { appearance in
             appearance.isDark
                 ? .windowBackgroundColor
@@ -263,11 +263,22 @@ public enum Tokens {
             NSColor(white: 1.0, alpha: appearance.isDark ? 0.12 : 0.6)
         }
 
+        /// Ground behind the pocket of the settings, from top to bottom.
+        public static let stageWashTop = NSColor(name: nil) { appearance in
+            NSColor(srgbRed: 10.0 / 255.0, green: 102.0 / 255.0, blue: 1.0, alpha: appearance.isDark ? 0.18 : 0.11)
+        }
+        public static let stageWashBottom = NSColor(srgbRed: 10.0 / 255.0, green: 102.0 / 255.0, blue: 1.0, alpha: 0.04)
+
+        /// Ground under the switches of the settings. Dark glass needs none.
+        public static let switchTrack = NSColor(name: nil) { appearance in
+            NSColor(white: 0, alpha: appearance.isDark ? 0 : 0.16)
+        }
+
         /// Optical Cobalt gradient of the app icon (`#3B8CFF` -> `#0B4DD6`).
         public static let iconGradientTop = NSColor(srgbRed: 59.0 / 255.0, green: 140.0 / 255.0, blue: 1.0, alpha: 1.0)
         public static let iconGradientBottom = NSColor(srgbRed: 11.0 / 255.0, green: 77.0 / 255.0, blue: 214.0 / 255.0, alpha: 1.0)
 
-        /// Grouped card surface in modern macOS sidebar Settings.
+        /// Grouped card surface of the guide.
         public static let prefsCardBackground = NSColor(name: nil) { appearance in
             if appearance.isDark {
                 return NSColor(white: 1.0, alpha: 0.055)
@@ -276,7 +287,7 @@ public enum Tokens {
             }
         }
 
-        /// Grouped card border & row divider in Settings.
+        /// Grouped card border & row divider of the guide.
         public static let prefsCardBorder = NSColor(name: nil) { appearance in
             if appearance.isDark {
                 return NSColor(white: 1.0, alpha: 0.10)
@@ -291,7 +302,6 @@ public enum Tokens {
     public enum Material {
         public static let surfaceGlass: NSVisualEffectView.Material = .popover
         public static let edgeTabGlass: NSVisualEffectView.Material = .popover
-        public static let prefsSidebar: NSVisualEffectView.Material = .sidebar
     }
 
     // MARK: - Typography
@@ -322,8 +332,8 @@ public enum Tokens {
         /// File names in list rows — crisp SF Pro Text 12 pt Medium.
         public static let textFileName = NSFont.systemFont(ofSize: 12.0, weight: .medium)
 
-        /// Page title in modern sidebar Settings — SF Pro Rounded 17 pt Semibold.
-        public static let textPrefsTitle = rounded(ofSize: 17.0, weight: .semibold, tabular: false)
+        /// Name under each round button of Settings — SF Pro Rounded 11 pt Semibold.
+        public static let textSettingsTab = rounded(ofSize: 11.0, weight: .semibold, tabular: false)
 
         /// Headline of the guide — SF Pro Rounded 20 pt Semibold.
         public static let textGuideTitle = rounded(ofSize: 20.0, weight: .semibold, tabular: false)
@@ -331,8 +341,8 @@ public enum Tokens {
         /// Verb under each pocket of the guide — SF Pro Rounded 15 pt Semibold.
         public static let textGuideStep = rounded(ofSize: 15.0, weight: .semibold, tabular: false)
 
-        /// Section heading in Settings — SF Pro Rounded 12.5 pt Semibold.
-        public static let textPrefsSection = rounded(ofSize: 12.5, weight: .semibold, tabular: false)
+        /// Section heading in Settings — SF Pro Rounded 13 pt Semibold.
+        public static let textPrefsSection = rounded(ofSize: 13.0, weight: .semibold, tabular: false)
     }
 
     // MARK: - Spacing & Geometry
@@ -439,6 +449,20 @@ public enum Tokens {
         // Menu of a shelf, behind the three dots
         public static let paletteWidth: CGFloat = 288
         public static let palettePadding: CGFloat = 12
+
+        // Settings, "La vitrine"
+        public static let settingsWidth: CGFloat = 520
+        public static let settingsHeight: CGFloat = 660
+        public static let settingsMargin: CGFloat = 14
+        public static let settingsTabSize: CGFloat = 44       // exact 1:1 circle
+        public static let settingsCloseSize: CGFloat = 26     // exact 1:1 circle
+        public static let settingsRowHeight: CGFloat = 40
+        public static let stageHeight: CGFloat = 190
+        public static let stageBarHeight: CGFloat = 30
+        public static let stagePocketWidth: CGFloat = 132
+        public static let stagePocketHeight: CGFloat = 142
+        public static let stageScreenScale: CGFloat = 0.72    // smaller on the page that draws the whole screen
+        public static let stageDropletSize: CGFloat = 42      // exact 1:1 circle
 
         // Guide: the pocket at 55 %
         public static let guidePocketWidth: CGFloat = 108

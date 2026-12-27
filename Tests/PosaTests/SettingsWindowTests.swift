@@ -20,8 +20,8 @@ struct SettingsWindowTests {
             controller.select(tab)
             root.layoutSubtreeIfNeeded()
             #expect(window.frame.size == size, "\(tab)")
-            for card in find(SettingsCardView.self, in: root) {
-                #expect(card.fittingSize.width <= card.frame.width, "\(tab)")
+            for line in find(SettingsLine.self, in: root) {
+                #expect(line.fittingSize.width <= line.frame.width, "\(tab)")
             }
         }
     }
@@ -36,6 +36,53 @@ struct SettingsWindowTests {
         ))
         row.mouseUp(with: click)
         #expect(changes == [true])
+    }
+
+    private func click(_ view: NSView, in window: NSWindow) throws {
+        let place = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        // The view found under the pointer, not the one we hope for
+        let content = try #require(window.contentView), target = try #require(content.hitTest(content.convert(place, from: nil)))
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(
+                with: type, location: place, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            if type == .leftMouseDown { target.mouseDown(with: event) } else { target.mouseUp(with: event) }
+        }
+    }
+
+    @Test func clicksReachTheRoundButtonsTheLinesAndTheCross() throws {
+        let preferences = PreferencesStore(defaults: makeTestDefaults())
+        var closes = 0
+        let controller = PreferencesWindowController(preferences: preferences, onRecordingShortcut: { _ in }, onClose: { closes += 1 })
+        let window = try #require(controller.window), root = try #require(window.contentView)
+        root.layoutSubtreeIfNeeded()
+        #expect(find(SettingsTabButton.self, in: root).count == 5) // no updates page without updates
+        try click(find(SettingsTabButton.self, in: root)[1], in: window)
+        root.layoutSubtreeIfNeeded()
+        #expect(texts(in: root).contains("Sortir des fichiers"))
+        #expect(!preferences.movesOnDragOut)
+        try click(try #require(find(SettingsLine.self, in: root).first), in: window)
+        #expect(preferences.movesOnDragOut)
+        try click(try #require(find(SettingsCloseButton.self, in: root).first), in: window)
+        #expect(closes == 1)
+    }
+
+    @Test func keyboardClosesTheWindow() throws {
+        for (key, code, flags) in [("\u{1b}", UInt16(53), NSEvent.ModifierFlags()), ("w", 13, .command)] {
+            var closes = 0
+            let controller = PreferencesWindowController(
+                preferences: PreferencesStore(defaults: makeTestDefaults()), onRecordingShortcut: { _ in }, onClose: { closes += 1 }
+            )
+            let window = try #require(controller.window)
+            #expect(window.canBecomeKey)
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code
+            ))
+            if flags.isEmpty { window.sendEvent(event) } else { _ = window.performKeyEquivalent(with: event) }
+            #expect(closes == 1, "\(code)")
+        }
     }
 
     @Test func guideShowsTheRealShortcutOrNone() throws {

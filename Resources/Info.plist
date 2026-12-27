@@ -94,6 +94,6 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright © 2026 Andy Pereira. MIT License.</string>
+    <string>Copyright © 2026 Andy Pereira. GPL-3.0 License.</string>
 </dict>
 </plist>

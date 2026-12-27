@@ -73,4 +73,4 @@ swift test
 
 [Écris-le ici](https://github.com/yark63/posa/issues), en français or in English. The app itself is in French for now.
 
-<sub>Posa est libre, sous [licence MIT](LICENSE). Les mises à jour utilisent [Sparkle](https://sparkle-project.org).</sub>
+<sub>Posa est libre, sous [licence GPL v3](LICENSE). Les mises à jour utilisent [Sparkle](https://sparkle-project.org).</sub>

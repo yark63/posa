@@ -201,7 +201,10 @@ final class PocketPileView: NSView {
 
     private func makeCard(for item: ShelfItem, scale: CGFloat) -> PocketCard {
         let card = PocketCard(item: item, scale: scale)
-        card.onPreview = { [weak self] in self?.placeCards() }
+        card.onPreview = { [weak self] in
+            self?.placeCards()
+            self?.applyColors()
+        }
         return card
     }
 
@@ -296,6 +299,8 @@ private final class PocketCard {
     private var size = CGSize(width: Layout.pocketCardWidth, height: Layout.pocketCardHeight)
     private var ratio: CGFloat = 1
     private var hasPreview = false
+    /// Icon of a link or a text, colored by `applyColors`: in a layer it would stay black.
+    private var symbol: NSImage?
 
     init(item: ShelfItem, scale: CGFloat) {
         self.item = item
@@ -318,7 +323,8 @@ private final class PocketCard {
         badge.fontSize = 8.5
         badge.alignmentMode = .center
         badge.contentsScale = scale
-        badge.string = String(item.fileExtensionLabel.prefix(9))
+        badge.string = item.fileExtensionLabel
+        badge.truncationMode = .end
         badge.isHidden = item.isImageFile
         clip.addSublayer(badge)
 
@@ -329,6 +335,7 @@ private final class PocketCard {
         var wanted = CGRect(origin: .zero, size: size)
         guard let bitmap = image.cgImage(forProposedRect: &wanted, context: nil, hints: nil) else { return }
         hasPreview = isPreview
+        symbol = image.isTemplate ? image : nil
         picture.contents = bitmap
         ratio = CGFloat(bitmap.width) / CGFloat(max(1, bitmap.height))
         badge.isHidden = isPreview || item.isImageFile
@@ -373,6 +380,14 @@ private final class PocketCard {
         clip.borderWidth = item.isImageFile ? Layout.pocketCardEdge : 0.75
         clip.borderColor = (item.isImageFile ? Tokens.Color.pocketCardEdge : Tokens.Color.stackCardBorder).cgColor
         badge.foregroundColor = Tokens.Color.inkSecondary.cgColor
+        if symbol != nil { picture.contents = tintedSymbol() }
         layer.shadowOpacity = dark ? 0.45 : 0.22
+    }
+
+    private func tintedSymbol() -> CGImage? {
+        // The color is settled now: a layer draws its image later, outside the current appearance
+        let ink = NSColor(cgColor: Tokens.Color.inkSecondary.cgColor) ?? .gray
+        var wanted = CGRect(x: 0, y: 0, width: 54, height: 54)
+        return symbol?.withSymbolConfiguration(.init(paletteColors: [ink]))?.cgImage(forProposedRect: &wanted, context: nil, hints: nil)
     }
 }

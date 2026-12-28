@@ -39,15 +39,19 @@ final class ShareViewController: NSViewController {
             if let url = value as? URL { return url as NSURL }
             if let data = value as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) { return url as NSURL }
         }
-        if provider.canLoadObject(ofClass: NSImage.self), let image = await image(from: provider) { return image }
+        if let image = await image(from: provider) { return image }
         if provider.canLoadObject(ofClass: NSString.self), let text = await text(from: provider) { return text as NSString }
         return nil
     }
 
+    /// `loadObject` refuses a picture announced only as `public.image`, which is how macOS passes an `NSImage`:
+    /// `loadItem` gives that object back, and the bytes or a file in the other cases.
     private static func image(from provider: NSItemProvider) async -> NSImage? {
-        await withCheckedContinuation { continuation in
-            _ = provider.loadObject(ofClass: NSImage.self) { object, _ in continuation.resume(returning: object as? NSImage) }
-        }
+        guard let type = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) else { return nil }
+        let value = try? await provider.loadItem(forTypeIdentifier: type)
+        if let data = value as? Data { return NSImage(data: data) }
+        if let file = value as? URL { return NSImage(contentsOf: file) }
+        return value as? NSImage
     }
 
     private static func text(from provider: NSItemProvider) async -> String? {
